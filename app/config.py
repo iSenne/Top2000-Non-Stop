@@ -44,6 +44,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "outro_threshold": 0.44,
     "delay_seconds": 4.0,
     "crossfade_seconds": 2.0,
+    "fade_out_seconds": 1.0,  # Sonos: volume down before the switch
+    "fade_in_seconds": 1.0,  # Sonos: volume up after the switch
     "safety_timeout_minutes": 8.0,
     "force_radio_minute": -1,  # return to the radio at xx:MM:00 while in a block; -1 = off
     "cooldown_seconds": 12.0,
@@ -87,12 +89,17 @@ KEY_SPECS: dict[str, KeySpec] = {
     "volume_spotify": KeySpec(min=0, max=1),
     "delay_seconds": KeySpec(min=0, max=20),
     "crossfade_seconds": KeySpec(min=0, max=10),
+    "fade_out_seconds": KeySpec(min=0, max=10),
+    "fade_in_seconds": KeySpec(min=0, max=10),
     "safety_timeout_minutes": KeySpec(min=0, max=60),
     "force_radio_minute": KeySpec(min=-1, max=59),
     "cooldown_seconds": KeySpec(min=0, max=120),
     "news_window_end_minute": KeySpec(min=-1, max=12),
     "chromecast_port": KeySpec(min=1, max=65535),
 }
+
+# Once in config.json these stay there, so the crossfade migration does not run again.
+STICKY_KEYS = frozenset({"fade_out_seconds", "fade_in_seconds"})
 
 ENV_PREFIX = "NONSTOP_"
 _TRUE = {"1", "true", "yes", "on"}
@@ -132,6 +139,7 @@ class ConfigStore:
         self._base = self._build_base()
         self._warn_unknown_env()
         self._warn_masked_env(self._read_overrides())
+        self._migrate_crossfade()
 
     # -- public API ---------------------------------------------------------------------------
 
@@ -147,7 +155,11 @@ class ConfigStore:
     def apply(self, updates: dict[str, Any]) -> dict[str, Any]:
         checked = {key: self.validate(key, val) for key, val in updates.items() if key in self._defaults}
         overrides = {**self._read_overrides(), **checked}
-        overrides = {k: v for k, v in overrides.items() if self._canonical(k, v) != self._canonical(k, self._base[k])}
+        overrides = {
+            k: v
+            for k, v in overrides.items()
+            if k in STICKY_KEYS or self._canonical(k, v) != self._canonical(k, self._base[k])
+        }
         self._write(overrides)
         return {**self._base, **overrides}
 
@@ -272,6 +284,19 @@ class ConfigStore:
                 continue
             overrides[key] = checked
         return overrides
+
+    def _migrate_crossfade(self) -> None:
+        """Upstream derived both Sonos fades from crossfade_seconds; keep that sound for old files.
+
+        Only a derived value that differs from the default is written (and then sticks).
+        """
+        overrides = self._read_overrides()
+        if "crossfade_seconds" not in overrides or STICKY_KEYS & overrides.keys():
+            return
+        fade = min(2.5, max(0.3, overrides["crossfade_seconds"] * 0.5))
+        changed = {k: fade for k in STICKY_KEYS if fade != self._defaults[k]}
+        if changed:
+            self._write({**overrides, **changed})
 
     def _write(self, overrides: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

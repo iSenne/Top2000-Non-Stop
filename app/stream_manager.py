@@ -627,6 +627,7 @@ class RadioStreamManager:
         dt_override: datetime | None = None,
         is_mid_break: bool = False,
         schedule_output: bool = True,
+        detection: bool = False,
     ) -> None:
         now = time.monotonic() if now_override is None else now_override
         prev_mode = self.mode
@@ -690,7 +691,12 @@ class RadioStreamManager:
         if not schedule_output:
             return
         if self.config.get("output_mode") == "sonos" and self.sonos_active:
-            self._schedule_sonos_switch(new_mode, fade_start_delay_ms)
+            sonos_delay_ms = fade_start_delay_ms
+            if detection:
+                # Fade-out must finish when the tune reaches the speaker.
+                lead_s = float(self.config.get("delay_seconds", 4.0)) - float(self.config.get("fade_out_seconds", 1.0))
+                sonos_delay_ms = int(max(0.0, lead_s) * 1000)
+            self._schedule_sonos_switch(new_mode, sonos_delay_ms)
         elif self.config.get("output_mode") == "chromecast" and self.chromecast_active:
             self._schedule_chromecast_switch(new_mode, fade_start_delay_ms)
 
@@ -795,7 +801,8 @@ class RadioStreamManager:
         if not speaker_ip:
             raise ValueError("Kies eerst een Sonos-speaker in het Sonos-paneel.")
 
-        fade_s = float(self.config.get("crossfade_seconds", 2.0))
+        fade_out_s = float(self.config.get("fade_out_seconds", 1.0))
+        fade_in_s = float(self.config.get("fade_in_seconds", 1.0))
         if target_mode == "radio":
             res = await asyncio.to_thread(
                 self.sonos.play_radio,
@@ -803,7 +810,8 @@ class RadioStreamManager:
                 self.server_port,
                 bool(self.config.get("sonos_use_delayed_stream", True)),
                 resolve_stream_url(self.config),
-                fade_s,
+                fade_out_s,
+                fade_in_s,
                 station_name=self.station_name,
             )
             ev = self._add_event("info", f"Sonos ({res['speaker']}) speelt {self.station_name} ({res['stream_label']})")
@@ -818,7 +826,8 @@ class RadioStreamManager:
                 speaker_ip,
                 fav_title,
                 bool(self.config.get("new_track_each_break", False)),
-                fade_s,
+                fade_out_s,
+                fade_in_s,
             )
             detail = res.get("detail", "op shuffle")
             ev = self._add_event("info", f"Sonos ({res['speaker']}) speelt '{res['favorite']}' ({detail})")
@@ -970,6 +979,7 @@ class RadioStreamManager:
             score=score,
             jingle=jingle_name,
             now_override=now,
+            detection=not is_simulation,
         )
 
     def simulate_detection(self, kind: str) -> dict[str, Any]:
@@ -1107,6 +1117,7 @@ class RadioStreamManager:
                     jingle=res["intro_name"],
                     now_override=now,
                     dt_override=dt_override,
+                    detection=True,
                 )
 
         elif self.mode in ("commercial", "manual_spotify"):
