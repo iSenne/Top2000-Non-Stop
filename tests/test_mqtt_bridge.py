@@ -655,7 +655,7 @@ def test_app_without_mqtt_host_does_not_import_aiomqtt(tmp_path):
 # -- config: env-only and secret keys ---------------------------------------------------------
 
 
-def _password_exits(manager):
+def _config_exits(manager):
     from fastapi.testclient import TestClient
 
     from app import main
@@ -675,13 +675,17 @@ def _password_exits(manager):
 
 
 @pytest.mark.parametrize("exit_name", ["GET /api/config", "POST /api/config", "GET /api/state", "websocket snapshot", "config broadcast"])
-def test_password_never_leaves_the_process(manager, monkeypatch, exit_name):
+def test_env_only_keys_never_leave_the_process(manager, monkeypatch, exit_name):
     from app import main
 
     monkeypatch.setattr(main, "manager", manager)
-    seen = _password_exits(manager)[exit_name]
-    assert seen["mqtt_password"] == "********"
+    seen = _config_exits(manager)[exit_name]
+    env_only = {key for key, spec in config.KEY_SPECS.items() if not spec.writable}
+    assert len(env_only) == 7
+    assert env_only.isdisjoint(seen)
+    assert seen["delay_seconds"] in (5.0, 6.0)  # the exit does carry the config
     assert PASSWORD not in json.dumps(seen)
+    assert "broker.test" not in json.dumps(seen)
 
 
 def test_mqtt_publishes_never_carry_the_password(manager):
@@ -696,13 +700,6 @@ def test_mqtt_publishes_never_carry_the_password(manager):
     asyncio.run(scenario())
     assert broker.publishes
     assert all(PASSWORD not in str(p) for _, p, _ in broker.publishes)
-
-
-def test_empty_password_is_shown_empty(tmp_path):
-    from app.config import public_config
-
-    s = ConfigStore(tmp_path / "c.json", environ={})
-    assert public_config(s.effective())["mqtt_password"] == ""
 
 
 @pytest.mark.parametrize("payload", [{"mqtt_host": "evil"}, {"mqtt_password": "********"}, {"mqtt_port": 1884}, {"mqtt_base_topic": "x"}])
@@ -734,12 +731,23 @@ def test_env_only_key_in_config_json_is_ignored_with_one_warning(tmp_path, caplo
 
 
 @pytest.mark.parametrize(
-    ("raw", "ok"), [("a", True), ("a/b_c-1", True), ("a/#", False), ("a/+", False), ("/a", False), ("a/", False), ("", True)]
+    ("name", "raw", "ok"),
+    [
+        ("NONSTOP_MQTT_BASE_TOPIC", "a", True),
+        ("NONSTOP_MQTT_BASE_TOPIC", "a/b_c-1", True),
+        ("NONSTOP_MQTT_BASE_TOPIC", "a/#", False),
+        ("NONSTOP_MQTT_BASE_TOPIC", "a/+", False),
+        ("NONSTOP_MQTT_BASE_TOPIC", "/a", False),
+        ("NONSTOP_MQTT_BASE_TOPIC", "a/", False),
+        ("NONSTOP_MQTT_BASE_TOPIC", "", True),
+        ("NONSTOP_MQTT_INSTANCE_ID", "huis_top-2000", True),
+        ("NONSTOP_MQTT_INSTANCE_ID", "huis/top2000", False),  # HA discovery would find no entity
+    ],
 )
-def test_topic_keys_follow_the_segment_pattern(tmp_path, raw, ok):
-    environ = {"NONSTOP_MQTT_BASE_TOPIC": raw}
+def test_topic_keys_follow_the_segment_pattern(tmp_path, name, raw, ok):
+    environ = {name: raw}
     if ok:
         ConfigStore(tmp_path / "c.json", environ=environ)
     else:
-        with pytest.raises(ConfigError, match="NONSTOP_MQTT_BASE_TOPIC"):
+        with pytest.raises(ConfigError, match=name):
             ConfigStore(tmp_path / "c.json", environ=environ)
