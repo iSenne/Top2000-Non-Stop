@@ -9,6 +9,8 @@ from typing import Any
 
 import soco
 
+from .sonos_guard import PlayerSnapshot
+
 logger = logging.getLogger(__name__)
 
 
@@ -248,6 +250,7 @@ class SonosController:
                     self._fade_volume(coord, grp, cur_vol, 0, fade_out_s)
 
                 played_via = "queue"
+                played_uri = ""  # the queue route: the speaker reports x-rincon-queue:
                 try:
                     already_loaded = (
                         self._loaded_favorite_title.lower() == chosen.title.lower()
@@ -320,8 +323,9 @@ class SonosController:
                 except Exception as q_exc:
                     logger.info("Queue-methode niet ondersteund voor '%s' (%s), fallback naar play_uri", chosen.title, q_exc)
                     played_via = "uri"
+                    played_uri = chosen.get_uri()
                     coord.play_uri(
-                        uri=chosen.get_uri(),
+                        uri=played_uri,
                         meta=getattr(chosen, "resource_meta_data", "") or "",
                         title=chosen.title,
                     )
@@ -334,6 +338,7 @@ class SonosController:
                     "favorite": chosen.title,
                     "method": played_via,
                     "detail": detail,
+                    "uri": played_uri,
                 }
             except Exception:
                 self._set_volume(coord, grp, target_vol)
@@ -382,6 +387,20 @@ class SonosController:
             }
         except Exception:
             return None
+
+    def get_transport_snapshot(self, speaker_ip: str) -> PlayerSnapshot:
+        """Read state, track URI and media URI of the speaker's group coordinator; unreachable on any error."""
+        # Not under self._lock: an unreachable speaker would hold up manual actions for the request
+        # timeout. The manager discards a snapshot that overlaps its own switch instead.
+        try:
+            coord, _ = self._get_coordinator_and_group(speaker_ip)
+            state = str(coord.get_current_transport_info().get("current_transport_state", "") or "")
+            track_uri = str(coord.get_current_track_info().get("uri", "") or "")
+            media_uri = str(coord.get_current_media_info().get("uri", "") or "")
+        except Exception as exc:
+            logger.debug("Sonos-toestand niet leesbaar: %s", exc)
+            return PlayerSnapshot(reachable=False, state="", track_uri="", media_uri="")
+        return PlayerSnapshot(reachable=True, state=state, track_uri=track_uri, media_uri=media_uri)
 
     def set_volume(self, speaker_ip: str, volume: int) -> int:
         with self._lock:
