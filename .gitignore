@@ -1,6 +1,7 @@
 # ---- Persoonlijke gegevens, sleutels & lokale configuratie ----
 config.json
 config.json.tmp
+.fade-migrated
 android-app/keystore.properties
 android-app/local.properties
 *.jks
