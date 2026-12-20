@@ -128,21 +128,29 @@ De Sonos haalt de vertraagde radiostream bij de app op, en het zoeken naar speak
 - Een beschrijfbaar volume op `/data` (een `emptyDir` is genoeg). Zonder blijvend volume valt een wijziging in de webinterface bij een herstart terug naar de waarde uit het manifest.
 - `NONSTOP_MQTT_PASSWORD` uit een Secret, niet als gewone waarde in het manifest.
 - Een Ingress is niet nodig: de webinterface is bereikbaar op het LAN-IP van de pod.
+- Geheugen: een limiet van 512 Mi laat ruim marge; een container die alleen detecteert, gebruikte in een meting na 7 uur ongeveer 115 MiB.
+- Een NetworkPolicy geldt meestal niet voor de extra LAN-interface van multus/macvlan. Wie de app op dat adres kan bereiken, regel je dus op je LAN (firewall, VLAN), niet in de cluster. Zet op de cluster-interface wel een default-deny NetworkPolicy en sta alleen toe wat de app daar nodig heeft: inkomend de probes, uitgaand DNS en de MQTT-broker, en de NPO-stream als die via de cluster-interface loopt.
 
 ```yaml
 # Fragment van de pod-spec
 spec:
   enableServiceLinks: false
+  automountServiceAccountToken: false   # de app praat niet met de Kubernetes-API
   securityContext:
     runAsNonRoot: true
     runAsUser: 10001
     runAsGroup: 10001
     fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
   containers:
     - name: top2000-nonstop
       env:
         - name: PUBLIC_WEB_MODE
           value: "0"
+      resources:
+        requests: { memory: 128Mi, cpu: 50m }
+        limits: { memory: 512Mi }
       securityContext:
         readOnlyRootFilesystem: true
         allowPrivilegeEscalation: false
@@ -162,7 +170,7 @@ spec:
 
 ### Instellingen (omgevingsvariabelen)
 
-Elke instelling is te zetten met een omgevingsvariabele. Voorrang, van laag naar hoog: de standaardwaarde, dan de omgevingsvariabele, dan wat je in de webinterface of via MQTT wijzigt (bewaard in `config.json`). Een lege waarde betekent: de standaard. Een waarde die niet klopt (geen getal, buiten de grenzen) laat de app bij het starten stoppen met een melding die de variabele noemt; een onbekende `NONSTOP_`-variabele geeft alleen een waarschuwing in het log. De MQTT-instellingen zijn **alleen via een omgevingsvariabele** te zetten: de webinterface, de REST-API en MQTT kunnen ze niet wijzigen, en het wachtwoord wordt nergens getoond. `.env.example` bevat alle variabelen.
+Elke instelling is te zetten met een omgevingsvariabele. Voorrang, van laag naar hoog: de standaardwaarde, dan de omgevingsvariabele, dan wat je in de webinterface of via MQTT wijzigt (bewaard in `config.json`). Een lege waarde betekent: de standaard, behalve bij `NONSTOP_DATA_DIR` (zie de tabel). Een waarde die niet klopt (geen getal, buiten de grenzen) laat de app bij het starten stoppen met een melding die de variabele noemt; een onbekende `NONSTOP_`-variabele geeft alleen een waarschuwing in het log. De MQTT-instellingen zijn **alleen via een omgevingsvariabele** te zetten: de webinterface, de REST-API en MQTT kunnen ze niet wijzigen, en de app toont ze nergens (ook het wachtwoord niet). `.env.example` bevat alle variabelen.
 
 | Variabele | Standaard | Betekenis |
 |---|---|---|
@@ -204,8 +212,8 @@ Elke instelling is te zetten met een omgevingsvariabele. Voorrang, van laag naar
 | `NONSTOP_MQTT_PASSWORD` | leeg | Wachtwoord voor de broker, optioneel; uit `.env` of een Secret, nooit in git. **Alleen via env.** |
 | `NONSTOP_MQTT_BASE_TOPIC` | `top2000-nonstop` | Basis-topic; geef een tweede instantie een eigen waarde. **Alleen via env.** |
 | `NONSTOP_MQTT_DISCOVERY_PREFIX` | `homeassistant` | Discovery-prefix van Home Assistant. **Alleen via env.** |
-| `NONSTOP_MQTT_INSTANCE_ID` | `top2000-nonstop` | Id in de unieke ids van de entiteiten; per instantie uniek. **Alleen via env.** |
-| `NONSTOP_DATA_DIR` | `/data` (in het image), anders de app-map | Map voor `config.json` en `logs/`; moet beschrijfbaar zijn |
+| `NONSTOP_MQTT_INSTANCE_ID` | `top2000-nonstop` | Client-id bij de broker en id in de unieke ids van de entiteiten; per instantie uniek, letters, cijfers, `_` en `-` (geen `/`). Kies een eigen waarde, zie [Beveiliging](#beveiliging). **Alleen via env.** |
+| `NONSTOP_DATA_DIR` | `/data` (in het image), anders de app-map | Map voor `config.json` en `logs/`; moet beschrijfbaar zijn. Leeg is niet de standaard van het image: dan schrijft de app in de app-map (`/app`), buiten het volume, en met een alleen-lezen root-bestandssysteem lukt dat niet. Laat hem in de container op `/data` staan. |
 | `PORT` | `8000` | Poort van de webinterface en van de vertraagde stream voor de Sonos |
 
 ### Home Assistant (MQTT)
@@ -214,12 +222,12 @@ Zet `NONSTOP_MQTT_HOST` en de app meldt zich via MQTT-discovery als één appara
 
 | Type | Naam | Toestand / commando |
 |---|---|---|
-| switch | Actief | de app mag de Sonos aansturen; aan = starten, uit = stoppen (pauzeert de speaker) |
+| switch | Actief | de app mag de Sonos aansturen; aan = starten, uit = stoppen (pauzeert de speaker, alleen als de app actief was) |
 | sensor | Bron | `radio` / `commercial` / `news` (nieuws overgeslagen) / `manual_spotify` |
 | sensor | Nu op de radio | "Artiest – Titel" van de zender |
 | sensor | Nu op Spotify | titel en artiest op de Sonos tijdens reclame, anders leeg |
 | sensor | Blokken overgeslagen | teller |
-| sensor | Stream | `live` / `connecting` / `error` |
+| sensor | Stream | `live` / `connecting` / `error` (de stream viel weg; de app verbindt opnieuw) |
 | button | Nu naar Spotify | als de knop in de webinterface |
 | button | Nu naar radio | als de knop in de webinterface |
 | select | Zender | NPO Radio 2 / NPO 3FM |
@@ -234,7 +242,9 @@ Een wijziging via MQTT werkt net als in de webinterface en wordt ook zo bewaard.
 
 ### Gedrag van de Sonos-sturing
 
-**Na een herstart altijd inactief.** De app begint na elke (her)start met "Actief" uit en speelt dus nooit ongevraagd muziek. Hij weet niet of de speaker stil is omdat de container herstartte of omdat jij hem uitzette. Wil je na een herstart automatisch verder, laat dan Home Assistant "Actief" aanzetten, met je eigen voorwaarden. Het `online`-bericht komt ook na een herverbinding met de broker en is retained; zorg dus dat de voorwaarden ook dan kloppen, bijvoorbeeld dat de speaker niets speelt:
+**Na een herstart altijd inactief.** De app begint na elke (her)start met "Actief" uit en speelt dus nooit ongevraagd muziek. Hij weet niet of de speaker stil is omdat de container herstartte of omdat jij hem uitzette. Wil je na een herstart automatisch verder, laat dan Home Assistant "Actief" aanzetten, met je eigen voorwaarden.
+
+Het `online`-bericht is retained. De automatisering hieronder start dus niet alleen na een herstart van de app, maar ook na een herstart van Home Assistant (of het herladen van automatiseringen) en na elke herverbinding van de app met de broker. De voorwaarde "de speaker speelt niets" helpt daar niet tegen: die klopt juist ook als jij de muziek zelf hebt uitgezet. Daarom staat er een schakelaar in die alleen jij bedient: een helper `input_boolean` "Top 2000 automatisch starten". Zet die aan als je de Top 2000 wilt horen en uit als je klaar bent. Koppel hem niet aan "Actief", want dat staat na elke herstart uit.
 
 ```yaml
 - alias: "Top 2000 Non-Stop: weer actief na een herstart"
@@ -243,10 +253,13 @@ Een wijziging via MQTT werkt net als in de webinterface en wordt ook zo bewaard.
       topic: top2000-nonstop/availability   # <basis-topic>/availability
       payload: "online"
   conditions:
+    - condition: state
+      entity_id: input_boolean.top_2000_automatisch_starten   # jouw helper; uit = niet automatisch starten
+      state: "on"
     - condition: time
       after: "08:00:00"
       before: "23:00:00"
-    - condition: not
+    - condition: not   # neemt de speaker niet over als er iets anders speelt
       conditions:
         - condition: state
           entity_id: media_player.jouw_sonos
@@ -268,11 +281,25 @@ Is de speaker **onbereikbaar** (bijvoorbeeld zonder stroom), dan blijft de app a
 **Bekende beperkingen**
 
 - Een Sonos-wachtrij die je zelf hebt vervangen, telt nog als de wachtrij van de app; dat ziet de app niet als ingreep.
-- Twee routes zijn nog niet op een echte speaker getest: de terugvalroute voor een favoriet (`play_uri`, als het laden in de wachtrij mislukt) en de directe stream zonder voorsprong (`NONSTOP_SONOS_USE_DELAYED_STREAM=false`). Zie de app daar zichzelf uitzetten, meld het dan.
+- Twee routes zijn nog niet op een echte speaker getest: de terugvalroute voor een favoriet (`play_uri`, als het laden in de wachtrij mislukt) en de directe stream zonder voorsprong (`NONSTOP_SONOS_USE_DELAYED_STREAM=false`). Zie je de app daar zichzelf uitzetten, meld het dan als issue bij deze fork op GitHub.
 
 ### Beveiliging
 
-De webinterface en de REST-API hebben geen login: iedereen die de app op het netwerk bereikt, kan je Sonos bedienen. Draai hem alleen op je eigen thuisnetwerk en stel hem nooit open voor internet. Zet het MQTT-wachtwoord in `.env` of een Secret, nooit in git.
+De webinterface en de REST-API hebben geen login: iedereen die de app op het netwerk bereikt, kan je Sonos bedienen. Draai hem alleen op je eigen thuisnetwerk en stel hem nooit open voor internet. Een login-proxy (forward auth of een OIDC-proxy) beschermt alleen het adres waarop die proxy de app aanbiedt. De eigen poort van de app (`PORT`) blijft open op je LAN, met de hele webinterface en API zonder login: de Sonos (en een Chromecast) haalt de stream daar zelf op, via `http://<ip-van-de-app>:<PORT>/api/radio-stream`. Wie die poort kan bereiken, beperk je zelf, met netwerkscheiding of een firewall op de LAN-interface.
+
+MQTT:
+
+- De verbinding met de broker is niet versleuteld: de app ondersteunt nog geen TLS. Gebruikersnaam, wachtwoord en commando's gaan leesbaar over je netwerk.
+- Geef de app een eigen broker-gebruiker, niet die van Home Assistant (die mag meestal alles). Sta in de ACL van die gebruiker alleen `<basis-topic>/#` en `<discovery-prefix>/+/<instance-id>/#` toe, bij Mosquitto bijvoorbeeld:
+
+  ```
+  user top2000-nonstop
+  topic readwrite top2000-nonstop/#
+  topic write homeassistant/+/mijn-top2000/#
+  ```
+
+- Kies een eigen `NONSTOP_MQTT_INSTANCE_ID` (hierboven `mijn-top2000`). De standaard staat in deze README, en een tweede client met hetzelfde id gooit de app van de broker.
+- Zet het MQTT-wachtwoord in `.env` of een Secret, nooit in git.
 
 ---
 

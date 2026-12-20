@@ -16,6 +16,7 @@ services:
       PUBLIC_WEB_MODE: "0"  # public web mode hides the Sonos and Chromecast controls
     volumes:
       - nonstop-data:/data
+    mem_limit: 512m
     restart: unless-stopped
 
 volumes:
