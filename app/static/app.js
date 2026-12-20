@@ -1438,7 +1438,7 @@
       else if (state.streamStatus === "error") subtitle = "Verbinding onderbroken — herverbindt...";
       else subtitle = "Schakelt bij reclame automatisch naar Spotify";
     } else {
-      subtitle = "Schakelt terug naar Radio 2 na de reclame";
+      subtitle = `Schakelt terug naar ${state.stationName} na de reclame`;
     }
     el.modeSubtitle.textContent = subtitle;
     el.modeSubtitle.classList.toggle("is-spotify", playing && !radio);
@@ -1465,7 +1465,7 @@
         : { title: state.config.spotify_playlist_name || DEFAULT_PLAYLIST_NAME, artist: state.spotifyDeviceId ? "Klaar op Spotify" : "Koppel Spotify in Instellingen", artwork_url: "", top2000_peak: null };
     }
 
-    el.heroTitle.textContent = np.title || (radio ? "NPO Radio 2 Live" : "Spotify");
+    el.heroTitle.textContent = np.title || (radio ? `${state.stationName} Live` : "Spotify");
     el.heroArtist.textContent = np.artist || (radio ? "Top 2000 Non-Stop" : "");
 
     const targetCover = np.artwork_url || (radio ? "/static/logo.png?v=8" : "/static/default_playlist_cover.jpg?v=8");
@@ -1517,7 +1517,7 @@
 
     if (!radio && state.radioNowPlaying.title) {
       const rTxt = [state.radioNowPlaying.artist, state.radioNowPlaying.title].filter(Boolean).join(" – ");
-      el.secondaryRadioLine.textContent = `Nu op Radio 2: ${rTxt}`;
+      el.secondaryRadioLine.textContent = `Nu op ${state.stationName}: ${rTxt}`;
       el.secondaryRadioLine.classList.remove("is-invisible");
     } else {
       el.secondaryRadioLine.classList.add("is-invisible");
