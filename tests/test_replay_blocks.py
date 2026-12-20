@@ -46,3 +46,17 @@ def test_good_blocks_match_proef(stem):
 
     assert _shape(actual) == _shape(expected)
     _assert_times(actual, [ev["ts"] for ev in expected])
+
+
+def test_3fm_1400_block_ends_on_final_outro():
+    # 3FM's news window runs to :04, so 14:03:11 is outro 1 and the block ends on the end tune.
+    expected = [
+        ("13:57:21", ("intro", "commercial", "")),
+        ("14:03:11", ("outro", "commercial", "news_traffic")),
+        ("14:05:51", ("intro", "commercial", "second_block")),
+        ("14:09:59", ("outro", "radio", "")),
+    ]
+    actual = _replay(FAILED_BLOCK)
+
+    assert _shape(actual) == [shape for _, shape in expected]
+    _assert_times(actual, [datetime.fromisoformat(f"2026-12-20T{hms}+01:00") for hms, _ in expected])

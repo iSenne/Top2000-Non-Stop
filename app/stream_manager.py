@@ -883,11 +883,15 @@ class RadioStreamManager:
         base = self._phase_started_at if self._phase_started_at is not None else self._commercial_started_at
         return max(0.0, timeout_s - (now - base))
 
+    def _news_window_end_minute(self) -> int:
+        configured = int(self.config.get("news_window_end_minute", -1))
+        return configured if configured != -1 else profile_for(self.config).news_window_end_minute
+
     @staticmethod
-    def _is_top_of_hour_news_window(dt: datetime | None = None) -> bool:
-        """True around the top of the hour (:58 through :02), when NPO Radio 2 news & traffic start."""
+    def _is_top_of_hour_news_window(dt: datetime | None = None, end_minute: int = 2) -> bool:
+        """True around the top of the hour (:58 through :<end_minute>), when news & traffic start."""
         cur = to_local(dt) if dt else now_local()
-        return cur.minute >= 58 or cur.minute <= 2
+        return cur.minute >= 58 or cur.minute <= end_minute
 
     @staticmethod
     def _is_commercial_window(dt: datetime | None = None) -> bool:
@@ -933,7 +937,8 @@ class RadioStreamManager:
     ) -> None:
         skip_news = bool(self.config.get("skip_news_and_traffic", False))
         prefix = "Test-simulatie: " if is_simulation else ""
-        in_news_window = True if is_simulation else self._is_top_of_hour_news_window(current_dt)
+        window_end = self._news_window_end_minute()
+        in_news_window = True if is_simulation else self._is_top_of_hour_news_window(current_dt, window_end)
 
         if skip_news and self._outros_heard_in_break == 0 and in_news_window:
             self._outros_heard_in_break = 1
@@ -951,7 +956,7 @@ class RadioStreamManager:
             return
 
         if skip_news and self._outros_heard_in_break == 0 and not in_news_window:
-            reason = f"Reclame-outro buiten nieuws-venster (:58-:02) herkend ({jingle_name}, {int(score * 100)}%) -> {self.station_name}"
+            reason = f"Reclame-outro buiten nieuws-venster (:58-:{window_end:02d}) herkend ({jingle_name}, {int(score * 100)}%) -> {self.station_name}"
         else:
             label = "Outro 2/2" if (skip_news and self._outros_heard_in_break >= 1) else "Reclame-outro"
             reason = f"{prefix}{label} herkend ({jingle_name}, {int(score * 100)}%) -> {self.station_name}"
