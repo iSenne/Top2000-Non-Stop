@@ -82,6 +82,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 SECRET_MASK = "********"
 TOPIC_PATTERN = r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*"
+# One topic level: HA discovery reads <prefix>/<component>/<node_id>/<object_id>/config.
+SEGMENT_PATTERN = r"[A-Za-z0-9_-]+"
 
 
 @dataclass(frozen=True)
@@ -93,7 +95,7 @@ class KeySpec:
     max: float | None = None
     pattern: str | None = None  # full match for str values
     writable: bool = True  # False: env only, never from REST/MQTT or config.json
-    secret: bool = False  # masked wherever the config leaves the process
+    secret: bool = False  # never leaves the process, not even in an error message
 
 
 KEY_SPECS: dict[str, KeySpec] = {
@@ -121,7 +123,7 @@ KEY_SPECS: dict[str, KeySpec] = {
     "mqtt_password": KeySpec(writable=False, secret=True),
     "mqtt_base_topic": KeySpec(pattern=TOPIC_PATTERN, writable=False),
     "mqtt_discovery_prefix": KeySpec(pattern=TOPIC_PATTERN, writable=False),
-    "mqtt_instance_id": KeySpec(pattern=TOPIC_PATTERN, writable=False),
+    "mqtt_instance_id": KeySpec(pattern=SEGMENT_PATTERN, writable=False),
 }
 _NO_SPEC = KeySpec()
 
@@ -140,16 +142,19 @@ class ConfigError(ValueError):
 
 
 def public_config(cfg: Mapping[str, Any]) -> dict[str, Any]:
-    """The config as it may leave the process: secret values masked, an empty one stays empty."""
+    """The config as it may leave the process: without the env-only keys, which the UI never reads."""
     return {
-        key: (SECRET_MASK if value else "") if KEY_SPECS.get(key, _NO_SPEC).secret else value
+        key: value
         for key, value in cfg.items()
+        if KEY_SPECS.get(key, _NO_SPEC).writable and not KEY_SPECS.get(key, _NO_SPEC).secret
     }
 
 
 def _expectation(default: Any, spec: KeySpec | None) -> str:
     if spec is not None and spec.choices is not None:
         return "verwacht een van: " + ", ".join(str(c) for c in spec.choices)
+    if spec is not None and spec.pattern == SEGMENT_PATTERN:
+        return "verwacht letters, cijfers, _ en -, zonder /"
     if spec is not None and spec.pattern is not None:
         return "verwacht letters, cijfers, _ en -, delen gescheiden door /"
     if isinstance(default, bool):
