@@ -22,7 +22,7 @@ from .config import LOGS_DIR, ConfigError, find_ffmpeg, load_config, save_config
 from .stations import profile_for, resolve_stream_url
 from .detector import JingleDetector, SAMPLE_RATE
 from .sonos_controller import SonosController
-from .sonos_guard import SonosGuard, Verdict
+from .sonos_guard import PlayerSnapshot, SonosGuard, Verdict
 from .top2000_history import Top2000History
 
 try:
@@ -35,6 +35,9 @@ DETECTION_LOG_PATH = LOGS_DIR / "detection_log.jsonl"
 # Switches the app makes on its own; only these first check whether the user took over the speaker.
 AUTOMATIC_SWITCH_EVENTS = frozenset({"intro", "outro", "safety", "force"})
 SONOS_GUARD_INTERVAL_S = 15.0
+# A slower speaker read counts as unreachable, so it cannot hold up an automatic switch.
+SONOS_GUARD_READ_TIMEOUT_S = 3.0
+_SONOS_UNREACHABLE = PlayerSnapshot(reachable=False, state="", track_uri="", media_uri="")
 
 
 class DelayedAudioBuffer:
@@ -172,6 +175,9 @@ class RadioStreamManager:
         self._last_own_switch_at: float = float("-inf")
         self._last_own_uri: str = ""
         self._own_switches_running: int = 0
+        self._last_not_stopped_at: float = float("-inf")
+        self._guard_read: asyncio.Future[PlayerSnapshot] | None = None  # at most one snapshot thread
+        self._guard_read_started: float = float("-inf")
         self._sonos_unreachable_logged: bool = False
         self.server_port: int = _server_port()
         self._oembed_cache: dict[str, str] = {}
@@ -191,7 +197,8 @@ class RadioStreamManager:
         }
 
         self.mode: str = "radio"  # "radio" | "commercial" | "manual_spotify"
-        self.stream_status: str = "stopped"  # "stopped" | "connecting" | "live" | "reconnecting" | "error"
+        self._stream_status: str = "stopped"  # "stopped" | "connecting" | "live" | "reconnecting" | "error"
+        self._stream_gap_at: float = time.monotonic()  # when the stream was last not live
         self.stream_error: str = ""
 
         self._running = False
@@ -265,6 +272,16 @@ class RadioStreamManager:
     @property
     def station_name(self) -> str:
         return profile_for(self.config).name
+
+    @property
+    def stream_status(self) -> str:
+        return self._stream_status
+
+    @stream_status.setter
+    def stream_status(self, value: str) -> None:
+        if value != "live" or self._stream_status != "live":
+            self._stream_gap_at = time.monotonic()
+        self._stream_status = value
 
     def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
         old_station = profile_for(self.config).key
@@ -796,7 +813,7 @@ class RadioStreamManager:
             try:
                 if fade_start_delay_ms > 0:
                     await asyncio.sleep(fade_start_delay_ms / 1000.0)
-                if guarded and not await self._sonos_left_to_app():
+                if guarded and not await self._sonos_left_to_app(join_read=True):
                     return
                 await self._execute_sonos_mode(target_mode)
             except asyncio.CancelledError:
@@ -818,7 +835,6 @@ class RadioStreamManager:
             raise ValueError("Kies eerst een Sonos-speaker in het Sonos-paneel.")
 
         self._own_switches_running += 1
-        self._last_own_uri = ""
         try:
             return await self._play_sonos_mode(speaker_ip, target_mode)
         finally:
@@ -892,13 +908,15 @@ class RadioStreamManager:
             return  # a scheduled switch checks the speaker itself right before it plays
         await self._sonos_left_to_app()
 
-    async def _sonos_left_to_app(self) -> bool:
-        """False when the app must not switch: it is inactive, or the user took over (it goes inactive now)."""
+    async def _sonos_left_to_app(self, join_read: bool = False) -> bool:
+        """False when the app must not switch: it is inactive, or the user took over (it goes inactive now).
+
+        join_read: wait for a read already in flight (before a switch) instead of counting it as unreachable.
+        """
         speaker_ip = str(self.config.get("sonos_speaker_ip", "")).strip()
         if not speaker_ip:
             return True
-        started = time.monotonic()
-        snap = await asyncio.to_thread(self.sonos.get_transport_snapshot, speaker_ip)
+        snap, started = await self._read_sonos_snapshot(speaker_ip, join_read)
         if not self.sonos_active:
             return False
         if self._own_switches_running or self._last_own_switch_at >= started:
@@ -909,7 +927,12 @@ class RadioStreamManager:
             last_own_switch_at=self._last_own_switch_at,
             stream_live=self.stream_status == "live",
             own_uri=self._last_own_uri,
+            last_not_stopped_at=self._last_not_stopped_at,
+            last_stream_gap_at=self._stream_gap_at,
+            stream_delay_s=float(self.config.get("delay_seconds", 4.0)),
         )
+        if snap.reachable and snap.state != "STOPPED":
+            self._last_not_stopped_at = started
         if verdict is Verdict.UNREACHABLE:
             if not self._sonos_unreachable_logged:
                 logger.warning("Sonos niet bereikbaar; app blijft actief en probeert het opnieuw")
@@ -922,6 +945,26 @@ class RadioStreamManager:
             self._broadcast({"type": "event", "event": ev})
             return False
         return True
+
+    async def _read_sonos_snapshot(self, speaker_ip: str, join_read: bool) -> tuple[PlayerSnapshot, float]:
+        """The snapshot and when its read started. At most one read runs; each gets the same time bound
+        from its start, after which it counts as unreachable."""
+        read = self._guard_read
+        if read is None or read.done():
+            read = asyncio.ensure_future(asyncio.to_thread(self.sonos.get_transport_snapshot, speaker_ip))
+            read.add_done_callback(lambda f: f.cancelled() or f.exception())  # no "never retrieved" warning
+            self._guard_read, self._guard_read_started = read, time.monotonic()
+        elif not join_read:
+            return _SONOS_UNREACHABLE, self._guard_read_started
+        started = self._guard_read_started
+        remaining = SONOS_GUARD_READ_TIMEOUT_S - (time.monotonic() - started)
+        if remaining <= 0:
+            return _SONOS_UNREACHABLE, started
+        try:
+            # Shielded: a timeout must not drop the reference while the thread still runs.
+            return await asyncio.wait_for(asyncio.shield(read), remaining), started
+        except TimeoutError:
+            return _SONOS_UNREACHABLE, started
 
     async def _sonos_guard_loop(self) -> None:
         while self._running:

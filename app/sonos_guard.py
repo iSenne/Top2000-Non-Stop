@@ -7,6 +7,8 @@ from enum import Enum
 
 # A stop this soon after the app's own play/stop is part of that switch (queue load, station change).
 OWN_SWITCH_GRACE_S = 20.0
+# After a stream gap the speaker still plays the delay plus its own buffer, then stops: a margin on top.
+STALL_TAIL_MARGIN_S = 10.0
 _REASONS = {
     "PAUSED_PLAYBACK": "speaker gepauzeerd",
     "PLAYING": "speaker speelt iets anders",
@@ -45,8 +47,17 @@ class SonosGuard:
         last_own_switch_at: float,
         stream_live: bool,
         own_uri: str = "",
+        last_not_stopped_at: float = float("-inf"),
+        last_stream_gap_at: float = float("-inf"),
+        stream_delay_s: float = 0.0,
     ) -> Verdict:
-        """own_uri: the URI the app last started itself (direct radio stream, favourite via play_uri)."""
+        """own_uri: the URI the app last started itself (direct radio stream, favourite via play_uri).
+
+        last_not_stopped_at: when a check last saw the speaker in another state than STOPPED.
+        last_stream_gap_at: when the app's own stream was last not live.
+        stream_delay_s: the app's stream delay; with STALL_TAIL_MARGIN_S it is how long a gap lasts
+        for the speaker, so a non-STOPPED state seen in that tail does not end the excuse.
+        """
         if not snap.reachable:
             return Verdict.UNREACHABLE
         if snap.state == "PAUSED_PLAYBACK":
@@ -54,7 +65,10 @@ class SonosGuard:
         if snap.state == "PLAYING":
             return Verdict.OK if self._is_ours(snap, own_uri) else Verdict.USER_INTERVENED
         if snap.state == "STOPPED" and stream_live and now - last_own_switch_at >= OWN_SWITCH_GRACE_S:
-            return Verdict.USER_INTERVENED
+            # The speaker may have given up on a stalled stream: excused until it shows another state.
+            gap_tail_end = last_stream_gap_at + stream_delay_s + STALL_TAIL_MARGIN_S
+            stalled = last_stream_gap_at >= last_own_switch_at and gap_tail_end >= last_not_stopped_at
+            return Verdict.OK if stalled else Verdict.USER_INTERVENED
         return Verdict.OK
 
     @staticmethod

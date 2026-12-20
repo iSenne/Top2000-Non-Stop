@@ -1,13 +1,14 @@
 """Leave the speaker alone after a user intervention; always start inactive (spec §5)."""
 
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app import config, sonos_controller
+from app import config, sonos_controller, stream_manager
 from app.sonos_controller import SonosController
 from app.sonos_guard import PlayerSnapshot, SonosGuard, Verdict
 from app.stream_manager import RadioStreamManager
@@ -60,6 +61,42 @@ def snap(state, track="", media=None, reachable=True):
 def test_decide(snapshot, since_own_switch, live, own_uri, expected):
     verdict = SonosGuard().decide(
         snapshot, now=NOW, last_own_switch_at=NOW - since_own_switch, stream_live=live, own_uri=own_uri
+    )
+    assert verdict is expected
+
+
+@pytest.mark.parametrize(
+    ("since_own_switch", "since_not_stopped", "since_gap", "expected"),
+    [
+        (100.0, 30.0, 10.0, Verdict.OK),
+        (100.0, 30.0, 45.0, Verdict.USER_INTERVENED),
+        (30.0, None, 25.0, Verdict.OK),
+        (30.0, None, 40.0, Verdict.USER_INTERVENED),
+    ],
+)
+def test_stop_after_a_stream_gap_is_excused(since_own_switch, since_not_stopped, since_gap, expected):
+    verdict = SonosGuard().decide(
+        snap("STOPPED"),
+        now=NOW,
+        last_own_switch_at=NOW - since_own_switch,
+        stream_live=True,
+        last_not_stopped_at=float("-inf") if since_not_stopped is None else NOW - since_not_stopped,
+        last_stream_gap_at=NOW - since_gap,
+    )
+    assert verdict is expected
+
+
+@pytest.mark.parametrize(("last_not_stopped_at", "expected"), [(102.0, Verdict.OK), (114.0, Verdict.OK), (115.0, Verdict.USER_INTERVENED)])
+def test_playing_seen_within_the_stall_tail_keeps_the_excuse(last_not_stopped_at, expected):
+    # Gap ends at 100, delay 4 s, margin 10 s: the speaker may still play its buffer until 114.
+    verdict = SonosGuard().decide(
+        snap("STOPPED"),
+        now=130.0,
+        last_own_switch_at=0.0,
+        stream_live=True,
+        last_not_stopped_at=last_not_stopped_at,
+        last_stream_gap_at=100.0,
+        stream_delay_s=4.0,
     )
     assert verdict is expected
 
@@ -257,3 +294,168 @@ def test_play_favorite_reports_the_uri_it_played():
     coord.queue_size = 3
     with patch("app.sonos_controller.time.sleep"):
         assert ctl.play_favorite("192.0.2.1", "Lijst")["uri"] == ""
+
+
+def test_stop_after_a_stream_stall_stays_excused_while_stopped():
+    manager = active_manager(snap("PLAYING", DIRECT_STREAM))
+
+    async def scenario():
+        await manager._execute_sonos_mode("radio")
+        manager._last_own_switch_at -= 30  # the own switch was long ago
+        await manager.check_sonos_once()
+        manager.stream_status = "reconnecting"
+        manager.stream_status = "live"
+        manager.sonos.snapshot = snap("STOPPED")
+        await manager.check_sonos_once()
+        assert manager.sonos_active is True
+        await manager.check_sonos_once()
+
+    asyncio.run(scenario())
+    assert manager.sonos_active is True
+
+
+def test_stop_without_a_stall_since_the_last_playing_check_is_a_user_stop():
+    manager = active_manager(snap("PLAYING", DIRECT_STREAM))
+
+    async def scenario():
+        await manager._execute_sonos_mode("radio")
+        manager._last_own_switch_at -= 20
+        manager._stream_gap_at -= 60  # the stream went live a minute ago, before the switch
+        await manager.check_sonos_once()
+        manager.sonos.snapshot = snap("STOPPED")
+        await manager.check_sonos_once()
+
+    asyncio.run(scenario())
+    assert manager.sonos_active is False
+    assert manager.events[0]["message"] == "Sonos met rust gelaten: speaker gestopt"
+
+
+def test_failed_switch_keeps_the_last_own_uri():
+    manager = active_manager(snap("PLAYING", DIRECT_STREAM))
+
+    def refuse(*args, **kwargs):
+        raise OSError("speaker refused")
+
+    async def scenario():
+        await manager._execute_sonos_mode("radio")
+        manager.sonos.play_radio = refuse
+        with pytest.raises(OSError):
+            await manager._execute_sonos_mode("radio")
+        await manager.check_sonos_once()
+
+    asyncio.run(scenario())
+    assert manager.sonos_active is True
+
+
+def test_slow_snapshot_counts_as_unreachable_and_the_switch_goes_ahead(monkeypatch):
+    monkeypatch.setattr(stream_manager, "SONOS_GUARD_READ_TIMEOUT_S", 0.05)
+    manager = active_manager(snap("PAUSED_PLAYBACK", OUR_STREAM))
+
+    def slow_snapshot(speaker_ip):
+        time.sleep(0.5)
+        return manager.sonos.snapshot
+
+    manager.sonos.get_transport_snapshot = slow_snapshot
+    asyncio.run(run_switch(manager, lambda: manager.simulate_detection("intro")))
+    assert manager.sonos_active is True
+    assert manager.sonos.calls == ["play_favorite"]
+
+
+def test_periodic_check_discards_a_snapshot_taken_while_an_own_switch_runs():
+    manager = active_manager(snap("PAUSED_PLAYBACK", OUR_STREAM))
+
+    def snapshot_during_an_own_switch(speaker_ip):
+        manager._own_switches_running += 1
+        return manager.sonos.snapshot
+
+    manager.sonos.get_transport_snapshot = snapshot_during_an_own_switch
+    asyncio.run(manager.check_sonos_once())
+    assert manager.sonos_active is True
+
+
+def test_no_new_guard_read_while_the_previous_one_still_runs(monkeypatch):
+    monkeypatch.setattr(stream_manager, "SONOS_GUARD_READ_TIMEOUT_S", 0.05)
+    manager = active_manager(snap("PAUSED_PLAYBACK", OUR_STREAM))
+    release = threading.Event()
+    calls = []
+
+    def hung_snapshot(speaker_ip):
+        calls.append(speaker_ip)
+        release.wait(5)
+        return manager.sonos.snapshot
+
+    manager.sonos.get_transport_snapshot = hung_snapshot
+
+    async def scenario():
+        try:
+            await manager.check_sonos_once()
+            await manager.check_sonos_once()
+        finally:
+            release.set()  # before asyncio.run shuts down its executor, which waits for the thread
+
+    asyncio.run(scenario())
+    assert len(calls) == 1
+    assert manager.sonos_active is True
+
+
+def test_speaker_that_stops_after_playing_its_buffer_is_excused():
+    manager = active_manager(snap("PLAYING", DIRECT_STREAM))
+
+    async def scenario():
+        await manager._execute_sonos_mode("radio")
+        manager._last_own_switch_at -= 30
+        manager.stream_status = "reconnecting"
+        manager.stream_status = "live"
+        await manager.check_sonos_once()  # still playing from the delay and its own buffer
+        manager.sonos.snapshot = snap("STOPPED")
+        await manager.check_sonos_once()
+
+    asyncio.run(scenario())
+    assert manager.sonos_active is True
+
+
+def test_stream_that_becomes_live_again_ends_the_gap_then():
+    manager = active_manager(snap("PLAYING", DIRECT_STREAM))
+
+    async def scenario():
+        await manager._execute_sonos_mode("radio")
+        manager._last_own_switch_at -= 120
+        manager.stream_status = "reconnecting"
+        manager._stream_gap_at -= 60  # a long outage, longer than the stall tail
+        await manager.check_sonos_once()  # PLAYING while the stream is down
+        manager.stream_status = "live"
+        manager.sonos.snapshot = snap("STOPPED")
+        await manager.check_sonos_once()
+
+    asyncio.run(scenario())
+    assert manager.sonos_active is True
+
+
+def test_pre_switch_check_waits_for_a_periodic_read_in_flight(monkeypatch):
+    monkeypatch.setattr(stream_manager, "SONOS_GUARD_READ_TIMEOUT_S", 2.0)
+    manager = active_manager(snap("PAUSED_PLAYBACK", OUR_STREAM))
+    release = threading.Event()
+    reads = []
+
+    def blocking_snapshot(speaker_ip):
+        reads.append(speaker_ip)
+        release.wait(5)
+        return manager.sonos.snapshot
+
+    manager.sonos.get_transport_snapshot = blocking_snapshot
+
+    async def scenario():
+        try:
+            periodic = asyncio.create_task(manager.check_sonos_once())
+            await asyncio.sleep(0.05)
+            manager._schedule_sonos_switch("commercial", 0, guarded=True)
+            await asyncio.sleep(0.05)
+            release.set()
+            await periodic
+            await manager._sonos_switch_task
+        finally:
+            release.set()
+
+    asyncio.run(scenario())
+    assert manager.sonos.calls == []
+    assert len(reads) == 1
