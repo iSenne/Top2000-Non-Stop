@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .config import STATIC_DIR
+from .config import STATIC_DIR, ConfigError
 from .sonos_controller import get_local_ip_for_target
 from .stream_manager import RadioStreamManager
 from .top2000_history import load_top2000_2026
@@ -98,7 +98,10 @@ async def get_config():
 
 @app.post("/api/config")
 async def update_config(payload: dict[str, Any]):
-    updated = manager.update_config(payload)
+    try:
+        updated = manager.update_config(payload)
+    except ConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "config": updated}
 
 
