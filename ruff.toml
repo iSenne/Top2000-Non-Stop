@@ -1,0 +1,13 @@
+target-version = "py312"
+line-length = 140
+
+# Upstream code is not edited to satisfy lint: its existing violations are ignored per file.
+[lint.per-file-ignores]
+"app/chromecast_controller.py" = ["BLE001", "S110", "S112", "SIM102", "UP041"]
+"app/config.py" = ["BLE001", "PERF402", "S110"]
+"app/detector.py" = ["BLE001", "PLR1730", "RUF046"]
+"app/main.py" = ["BLE001", "S110"]
+"app/sonos_controller.py" = ["BLE001", "RUF046", "RUF057", "S110", "S112"]
+"app/stream_manager.py" = ["ASYNC220", "B023", "BLE001", "F401", "I001", "PLR1730", "S110", "S112", "SIM117", "TRY401", "UP035", "UP041"]
+"app/top2000_history.py" = ["FURB188"]
+"launcher.py" = ["BLE001", "S110"]
