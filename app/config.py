@@ -98,8 +98,10 @@ KEY_SPECS: dict[str, KeySpec] = {
     "chromecast_port": KeySpec(min=1, max=65535),
 }
 
-# Once in config.json these stay there, so the crossfade migration does not run again.
+# Once in config.json these stay there, also at their default value.
 STICKY_KEYS = frozenset({"fade_out_seconds", "fade_in_seconds"})
+# Next to config.json: the crossfade migration ran for this data dir (config.json holds overrides only).
+FADE_MIGRATION_MARKER = ".fade-migrated"
 
 ENV_PREFIX = "NONSTOP_"
 _TRUE = {"1", "true", "yes", "on"}
@@ -136,6 +138,7 @@ class ConfigStore:
         self._defaults = dict(DEFAULT_CONFIG if defaults is None else defaults)
         self._environ = os.environ if environ is None else environ
         self._warned: set[str] = set()
+        self._unsaved: dict[str, Any] = {}  # migrated values that could not be written
         self._base = self._build_base()
         self._warn_unknown_env()
         self._warn_masked_env(self._read_overrides())
@@ -147,20 +150,21 @@ class ConfigStore:
         return dict(self._base)
 
     def effective(self) -> dict[str, Any]:
-        return {**self._base, **self._read_overrides()}
+        return {**self._base, **self._unsaved, **self._read_overrides()}
 
     def validate(self, key: str, value: Any) -> Any:
         return self._coerce(key, value, label=key)
 
     def apply(self, updates: dict[str, Any]) -> dict[str, Any]:
         checked = {key: self.validate(key, val) for key, val in updates.items() if key in self._defaults}
-        overrides = {**self._read_overrides(), **checked}
+        overrides = {**self._unsaved, **self._read_overrides(), **checked}
         overrides = {
             k: v
             for k, v in overrides.items()
             if k in STICKY_KEYS or self._canonical(k, v) != self._canonical(k, self._base[k])
         }
         self._write(overrides)
+        self._unsaved = {}
         return {**self._base, **overrides}
 
     # -- internals ----------------------------------------------------------------------------
@@ -288,15 +292,34 @@ class ConfigStore:
     def _migrate_crossfade(self) -> None:
         """Upstream derived both Sonos fades from crossfade_seconds; keep that sound for old files.
 
-        Only a derived value that differs from the default is written (and then sticks).
+        Runs once per data dir. Only a derived value that differs from the default is written.
         """
-        overrides = self._read_overrides()
-        if "crossfade_seconds" not in overrides or STICKY_KEYS & overrides.keys():
+        marker = self.path.with_name(FADE_MIGRATION_MARKER)
+        if marker.exists():
             return
-        fade = min(2.5, max(0.3, overrides["crossfade_seconds"] * 0.5))
-        changed = {k: fade for k in STICKY_KEYS if fade != self._defaults[k]}
+        overrides = self._read_overrides()
+        changed: dict[str, Any] = {}
+        if "crossfade_seconds" in overrides and not STICKY_KEYS & overrides.keys():
+            fade = min(2.5, max(0.3, overrides["crossfade_seconds"] * 0.5))
+            changed = {k: fade for k in STICKY_KEYS if fade != self._defaults[k]}
+        try:
+            if changed:
+                self._write({**overrides, **changed})
+        except OSError as exc:
+            logger.warning(
+                "Fade-instellingen (overgenomen van crossfade) konden niet in config.json worden opgeslagen (%s); "
+                "de app gaat verder met de waarden in het geheugen",
+                exc,
+            )
+            self._unsaved = changed  # no marker either: the next start tries again
+        else:
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+            except OSError as exc:
+                logger.warning("Fade-overname niet gemarkeerd (%s); hij draait bij de volgende start opnieuw", exc)
         if changed:
-            self._write({**overrides, **changed})
+            self._warn_masked_env(changed)
 
     def _write(self, overrides: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

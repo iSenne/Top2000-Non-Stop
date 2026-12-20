@@ -1,6 +1,9 @@
 """Separate fade-out / fade-in durations for Sonos (spec §6)."""
 
 import json
+import logging
+import os
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -135,3 +138,80 @@ def test_play_favorite_uses_separate_fade_durations():
     with patch("app.sonos_controller.time.sleep"):
         ctl.play_favorite("192.0.2.1", "Fav", False, fade_out_s=1.5, fade_in_s=0.8)
     assert fades == [(30, 0, 1.5), (0, 30, 0.8)]
+
+
+@pytest.mark.parametrize("saved", [None, '{"crossfade_seconds": 2.0}'])
+def test_migration_runs_once_per_data_dir(tmp_path, saved):
+    path = tmp_path / "config.json"
+    if saved is not None:
+        path.write_text(saved, encoding="utf-8")
+    store = ConfigStore(path, environ={})
+    assert (tmp_path / ".fade-migrated").exists()
+    assert (path.read_text(encoding="utf-8") if path.exists() else None) == saved
+    store.apply({"crossfade_seconds": 4})
+    reloaded = ConfigStore(path, environ={}).effective()
+    assert (reloaded["fade_out_seconds"], reloaded["fade_in_seconds"]) == (1.0, 1.0)
+
+
+needs_non_root = pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs POSIX file modes as non-root")
+
+
+def read_only_start(tmp_path, saved, caplog):
+    path = tmp_path / "config.json"
+    if saved is not None:
+        path.write_text(saved, encoding="utf-8")
+    tmp_path.chmod(0o555)
+    try:
+        with caplog.at_level(logging.WARNING, logger="app.config"):
+            store = ConfigStore(path, environ={})
+    finally:
+        tmp_path.chmod(0o755)
+    return store, path
+
+
+@needs_non_root
+@pytest.mark.parametrize(
+    ("saved", "expected", "warning"),
+    [('{"crossfade_seconds": 4}', 2.0, "config.json"), (None, 1.0, "volgende start opnieuw")],
+)
+def test_migration_on_a_read_only_data_dir_warns_and_keeps_the_values_in_memory(tmp_path, caplog, saved, expected, warning):
+    store, path = read_only_start(tmp_path, saved, caplog)
+    assert (store.effective()["fade_out_seconds"], store.effective()["fade_in_seconds"]) == (expected, expected)
+    assert (path.read_text(encoding="utf-8") if path.exists() else None) == saved
+    assert not (tmp_path / ".fade-migrated").exists()
+    assert [warning in r.getMessage() for r in caplog.records] == [True]
+
+
+def test_failed_marker_write_warns_about_the_marker_only(tmp_path, caplog, monkeypatch):
+    path = tmp_path / "config.json"
+    path.write_text('{"crossfade_seconds": 4}', encoding="utf-8")
+
+    def refuse(self, *args, **kwargs):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(Path, "touch", refuse)
+    with caplog.at_level(logging.WARNING, logger="app.config"):
+        store = ConfigStore(path, environ={})
+    assert json.loads(path.read_text(encoding="utf-8"))["fade_out_seconds"] == 2.0
+    assert store.effective()["fade_out_seconds"] == 2.0
+    (record,) = caplog.records
+    assert "volgende start opnieuw" in record.getMessage()
+    assert "config.json" not in record.getMessage()
+
+
+@needs_non_root
+def test_fades_held_in_memory_are_written_on_the_next_save(tmp_path, caplog):
+    store, path = read_only_start(tmp_path, '{"crossfade_seconds": 4}', caplog)
+    store.apply({"delay_seconds": 6})
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert (saved["fade_out_seconds"], saved["fade_in_seconds"]) == (2.0, 2.0)
+    assert store.effective()["fade_out_seconds"] == 2.0
+
+
+def test_migrated_fade_that_masks_env_warns_on_the_first_start(tmp_path, caplog):
+    path = tmp_path / "config.json"
+    path.write_text('{"crossfade_seconds": 4}', encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="app.config"):
+        store = ConfigStore(path, environ={"NONSTOP_FADE_OUT_SECONDS": "0.5"})
+    assert store.effective()["fade_out_seconds"] == 2.0
+    assert len([r for r in caplog.records if "NONSTOP_FADE_OUT_SECONDS" in r.getMessage()]) == 1

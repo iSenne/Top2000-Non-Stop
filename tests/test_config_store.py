@@ -172,8 +172,9 @@ def test_invalid_env_at_import_exits_with_one_clear_line(tmp_path):
 def test_write_leaves_no_temp_file_and_is_gitignored(tmp_path):
     store, _ = make(tmp_path)
     store.apply({"delay_seconds": 8})
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json"]
-    assert "config.json.tmp" in (ROOT / ".gitignore").read_text().splitlines()
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == [".fade-migrated", "config.json"]
+    ignored = (ROOT / ".gitignore").read_text().splitlines()
+    assert "config.json.tmp" in ignored and ".fade-migrated" in ignored
 
 
 def test_file_overriding_set_env_warns_by_name(tmp_path, caplog):
