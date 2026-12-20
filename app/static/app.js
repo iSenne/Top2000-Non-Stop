@@ -25,6 +25,7 @@
     mode: "radio",
     newsStage: "",
     streamStatus: "connecting",
+    stationName: "NPO Radio 2",
     config: {},
     history: [],
     ws: null,
@@ -96,6 +97,7 @@
 
     // Main Player
     btnSegRadio: document.getElementById("btnSegRadio"),
+    segRadioLabel: document.getElementById("segRadioLabel"),
     btnSegSpotify: document.getElementById("btnSegSpotify"),
     eqRadio: document.getElementById("eqRadio"),
     eqSpotify: document.getElementById("eqSpotify"),
@@ -1431,8 +1433,8 @@
     if (!playing) {
       subtitle = "Gepauzeerd — druk op Play om te starten";
     } else if (radio) {
-      if (state.streamStatus === "connecting") subtitle = "Verbinden met NPO Radio 2...";
-      else if (state.streamStatus === "reconnecting") subtitle = "Herverbinden met NPO Radio 2...";
+      if (state.streamStatus === "connecting") subtitle = `Verbinden met ${state.stationName}...`;
+      else if (state.streamStatus === "reconnecting") subtitle = `Herverbinden met ${state.stationName}...`;
       else if (state.streamStatus === "error") subtitle = "Verbinding onderbroken — herverbindt...";
       else subtitle = "Schakelt bij reclame automatisch naar Spotify";
     } else {
@@ -2275,10 +2277,16 @@
     renderPlayerHero();
   }
 
+  function updateStation(name) {
+    if (!name || name === state.stationName) return;
+    state.stationName = name;
+    el.segRadioLabel.textContent = name;
+  }
+
   function updateStreamPills(status, bufferedSeconds) {
     state.streamStatus = status || "stopped";
     const labels = {
-      live: ["Stream: Radio 2 Live", "live"],
+      live: [`Stream: ${state.stationName} Live`, "live"],
       connecting: ["Stream: verbinden...", "warn"],
       reconnecting: ["Stream: herverbinden...", "warn"],
       stopped: ["Stream: gestopt", "muted"],
@@ -2564,6 +2572,7 @@
         state.chromecastActive = Boolean(msg.chromecast_active);
         if (msg.radio_now_playing) state.radioNowPlaying = msg.radio_now_playing;
         if (msg.sonos_now_playing) state.sonosNowPlaying = msg.sonos_now_playing;
+        updateStation(msg.station_name);
         updateConfigUi(msg.config);
         updateModeUi(msg.mode, msg.news_stage);
         updateStreamPills(msg.stream_status, msg.buffered_seconds);
@@ -2583,6 +2592,7 @@
       } else if (msg.type === "tick") {
         if (typeof msg.sonos_active === "boolean" && msg.sonos_active !== state.sonosActive) state.sonosActive = msg.sonos_active;
         if (typeof msg.chromecast_active === "boolean" && msg.chromecast_active !== state.chromecastActive) state.chromecastActive = msg.chromecast_active;
+        updateStation(msg.station_name);
         updateModeUi(msg.mode, msg.news_stage);
         updateStreamPills(msg.stream_status, msg.buffered_seconds);
         updateScoresUi(msg.intro_score, msg.intro_name, msg.outro_score, msg.outro_name, msg.audio_level);
