@@ -11,6 +11,7 @@ from app.config import ConfigError, ConfigStore
 
 ROOT = Path(__file__).resolve().parent.parent
 
+
 def make(tmp_path, environ=None, saved=None):
     path = tmp_path / "config.json"
     if saved is not None:
@@ -60,6 +61,8 @@ def test_env_coercion(tmp_path, key, raw, expected):
         ("NONSTOP_CHROMECAST_PORT", "80.5"),
         ("NONSTOP_NEWS_WINDOW_END_MINUTE", "-2"),
         ("NONSTOP_NEWS_WINDOW_END_MINUTE", "13"),
+        ("NONSTOP_FADE_OUT_SECONDS", "30"),
+        ("NONSTOP_FORCE_RADIO_MINUTE", "75"),
     ],
 )
 def test_invalid_env_raises_naming_the_variable(tmp_path, key, raw):
