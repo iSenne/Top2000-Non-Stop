@@ -284,7 +284,7 @@ Is de speaker **onbereikbaar** (bijvoorbeeld zonder stroom), dan blijft de app a
 **Bekende beperkingen**
 
 - Een Sonos-wachtrij die je zelf hebt vervangen, telt nog als de wachtrij van de app; dat ziet de app niet als ingreep.
-- Twee routes zijn nog niet op een echte speaker getest: de terugvalroute voor een favoriet (`play_uri`, als het laden in de wachtrij mislukt) en de directe stream zonder voorsprong (`NONSTOP_SONOS_USE_DELAYED_STREAM=false`). Zie je de app daar zichzelf uitzetten, meld het dan als issue bij deze fork op GitHub.
+- Twee routes zijn nog niet op een echte speaker getest: de terugvalroute voor een favoriet (`play_uri`, als het laden in de wachtrij mislukt) en de directe stream zonder voorsprong (`NONSTOP_SONOS_USE_DELAYED_STREAM=false`). Zie je de app daar zichzelf uitzetten, meld het dan als issue op GitHub.
 
 ### Beveiliging
 
