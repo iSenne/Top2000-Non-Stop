@@ -77,6 +77,13 @@ class ChromecastWakeRequest(BaseModel):
     fade_seconds: float = 1.5
 
 
+@app.get("/healthz")
+async def healthz():
+    # Liveness and readiness: the process answers. No stream or Sonos state, so an NPO outage
+    # does not restart the pod.
+    return {"ok": True}
+
+
 @app.get("/")
 @app.get("/callback")
 async def serve_index():
