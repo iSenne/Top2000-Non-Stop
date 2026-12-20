@@ -116,7 +116,7 @@ Voor de **PC-browser**, **Chromecast** of **WiFi-speaker (Spotify Connect)** maa
 │       ├── data/              # Offline Top 2000 (1999-2026) databases & HD albumhoezen
 │       └── ui/                # Ambient speler, Top 2000 2026 lijst, Instellingen & Setup
 ├── launcher.py                # Entrypoint voor standalone Windows executable
-└── config.example.json        # Voorbeeldconfiguratie zonder persoonlijke gegevens
+└── config.example.json        # Voorbeeld van config.json: alleen de instellingen die afwijken van de standaard
 ```
 
 ---
