@@ -1,0 +1,22 @@
+services:
+  top2000-nonstop:
+    build: .
+    image: top2000-non-stop:local
+    # Sonos fetches the delayed stream from this host and SSDP discovery needs the LAN.
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file: .env
+    environment:
+      PUBLIC_WEB_MODE: "0"  # public web mode hides the Sonos and Chromecast controls
+    volumes:
+      - nonstop-data:/data
+    restart: unless-stopped
+
+volumes:
+  nonstop-data:
