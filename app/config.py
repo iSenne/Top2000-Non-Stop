@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .stations import PROFILES
+
 logger = logging.getLogger(__name__)
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
@@ -122,6 +124,7 @@ class ConfigStore:
         self.path = Path(path)
         self._defaults = dict(DEFAULT_CONFIG if defaults is None else defaults)
         self._environ = os.environ if environ is None else environ
+        self._warned: set[str] = set()
         self._base = self._build_base()
         self._warn_unknown_env()
         self._warn_masked_env(self._read_overrides())
@@ -140,11 +143,23 @@ class ConfigStore:
     def apply(self, updates: dict[str, Any]) -> dict[str, Any]:
         checked = {key: self.validate(key, val) for key, val in updates.items() if key in self._defaults}
         overrides = {**self._read_overrides(), **checked}
-        overrides = {k: v for k, v in overrides.items() if v != self._base[k]}
+        overrides = {k: v for k, v in overrides.items() if self._canonical(k, v) != self._canonical(k, self._base[k])}
         self._write(overrides)
         return {**self._base, **overrides}
 
     # -- internals ----------------------------------------------------------------------------
+
+    @staticmethod
+    def _canonical(key: str, value: Any) -> Any:
+        """A profile's own stream URL means "follow the station", the same as empty."""
+        if key == "stream_url" and value in {p.stream_url for p in PROFILES.values()}:
+            return ""
+        return value
+
+    def _warn_once(self, message: str, *args: Any) -> None:
+        if (text := message % args) not in self._warned:
+            self._warned.add(text)
+            logger.warning("%s", text)
 
     def _env_name(self, key: str) -> str:
         return ENV_PREFIX + key.upper()
@@ -190,8 +205,14 @@ class ConfigStore:
         elif isinstance(default, int):
             ok = isinstance(value, int) and not isinstance(value, bool)
         elif isinstance(default, float):
-            ok = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
-            value = float(value) if ok else value
+            ok = isinstance(value, int | float) and not isinstance(value, bool)
+            if ok:
+                try:
+                    value = float(value)
+                except OverflowError:  # an int beyond float range
+                    ok = False
+                else:
+                    ok = math.isfinite(value)
         else:
             ok = isinstance(value, str)
         if ok and spec is not None:
@@ -214,7 +235,7 @@ class ConfigStore:
     def _warn_masked_env(self, overrides: dict[str, Any]) -> None:
         for key, value in overrides.items():
             name = self._env_name(key)
-            if self._environ.get(name, "") == "" or value == self._base[key]:
+            if self._environ.get(name, "") == "" or self._canonical(key, value) == self._canonical(key, self._base[key]):
                 continue
             logger.warning(
                 "Instelling %s uit config.json (via de webinterface) overschrijft omgevingsvariabele %s",
@@ -229,7 +250,7 @@ class ConfigStore:
         except FileNotFoundError:
             return {}
         except (OSError, ValueError):
-            logger.warning("config.json kon niet worden gelezen en wordt genegeerd")
+            self._warn_once("config.json kon niet worden gelezen en wordt genegeerd")
             return {}
         if not isinstance(saved, dict):
             return {}
@@ -238,9 +259,14 @@ class ConfigStore:
             if key not in self._defaults:
                 continue
             try:
-                overrides[key] = self.validate(key, value)
+                checked = self.validate(key, value)
             except ConfigError as exc:
-                logger.warning("config.json: %s; waarde genegeerd", exc)
+                self._warn_once("config.json: %s; waarde genegeerd", exc)
+                continue
+            # A profile URL in an old full file is not an override: it must not mask NONSTOP_STREAM_URL.
+            if key == "stream_url" and checked and self._canonical(key, checked) == "":
+                continue
+            overrides[key] = checked
         return overrides
 
     def _write(self, overrides: dict[str, Any]) -> None:
@@ -248,10 +274,20 @@ class ConfigStore:
         tmp = self.path.with_name(self.path.name + ".tmp")
         with tmp.open("w", encoding="utf-8") as f:
             json.dump(overrides, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
         tmp.replace(self.path)
 
 
-STORE = ConfigStore(CONFIG_PATH, os.environ)
+def _build_store() -> ConfigStore:
+    try:
+        return ConfigStore(CONFIG_PATH, os.environ)
+    except ConfigError as exc:
+        logger.critical("%s", exc)
+        raise SystemExit(1) from None
+
+
+STORE = _build_store()
 
 
 def load_config() -> dict[str, Any]:
