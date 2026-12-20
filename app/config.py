@@ -36,7 +36,8 @@ CONFIG_PATH = DATA_DIR / "config.json"
 AUDIO_EXTENSIONS = {".mp4", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".webm"}
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "stream_url": "https://icecast.omroep.nl/radio2-bb-mp3",
+    "station": "radio2",  # "radio2" or "3fm"; see app/stations.py
+    "stream_url": "",  # empty follows the station; a custom URL overrides it
     "intro_threshold": 0.45,
     "outro_threshold": 0.44,
     "delay_seconds": 4.0,
@@ -74,6 +75,7 @@ class KeySpec:
 
 
 KEY_SPECS: dict[str, KeySpec] = {
+    "station": KeySpec(choices=("radio2", "3fm")),
     "output_mode": KeySpec(choices=("browser", "sonos", "chromecast")),
     "intro_threshold": KeySpec(min=0, max=1),
     "outro_threshold": KeySpec(min=0, max=1),

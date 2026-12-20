@@ -19,6 +19,7 @@ import numpy as np
 from .clock import now_local, to_local
 from .chromecast_controller import ChromecastController
 from .config import LOGS_DIR, find_ffmpeg, load_config, save_config
+from .stations import profile_for, resolve_stream_url
 from .detector import JingleDetector, SAMPLE_RATE
 from .sonos_controller import SonosController
 from .top2000_history import Top2000History
@@ -151,7 +152,7 @@ class RadioStreamManager:
         self.server_port: int = int(os.environ.get("PORT", "8000"))
         self._oembed_cache: dict[str, str] = {}
         self.radio_now_playing: dict[str, Any] = {
-            "source": "NPO Radio 2",
+            "source": profile_for(self.config).name,
             "title": "",
             "artist": "",
             "artwork_url": "",
@@ -236,14 +237,63 @@ class RadioStreamManager:
         )
         return info
 
+    @property
+    def station_name(self) -> str:
+        return profile_for(self.config).name
+
     def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
-        old_url = self.config.get("stream_url")
+        old_station = profile_for(self.config).key
+        old_url = resolve_stream_url(self.config)
         self.config = save_config(updates)
-        new_url = self.config.get("stream_url")
-        if old_url != new_url and self._running:
+        new_url = resolve_stream_url(self.config)
+        if profile_for(self.config).key != old_station:
+            self._apply_station_change()
+        elif old_url != new_url and self._running:
             self._add_event("info", f"Radiostream gewijzigd naar {new_url}")
             asyncio.create_task(self.restart_stream())
         return self.config
+
+    def _apply_station_change(self) -> None:
+        """Back to radio with the break state of a fresh start, then reconnect on the new station."""
+        name = self.station_name
+        for task in (self._sonos_switch_task, self._chromecast_switch_task):
+            if task and not task.done():
+                task.cancel()
+        # While running, the restart below cancels switch tasks, so the output is re-pointed after it.
+        self._switch_mode(
+            "radio", f"Zender gewijzigd naar {name}", "info", fade_start_delay_ms=0, schedule_output=not self._running
+        )
+        self._commercial_started_at = None
+        self._phase_started_at = None
+        self._news_stage = ""
+        self._news_started_at = None
+        self._outros_heard_in_break = 0
+        self._started_mid_commercial = False
+        self._last_intro_heard_at = 0.0
+        self._last_outro_heard_at = 0.0
+        self._last_intro_score = self._last_outro_score = 0.0
+        self._peak_intro_window.clear()
+        self._peak_outro_window.clear()
+        self.detector.reset_stream_state()
+        self._current_radio_track = ""
+        self._current_track_start = ""
+        self._current_track_end = ""
+        self.radio_now_playing = {
+            "source": name,
+            "title": "",
+            "artist": "",
+            "artwork_url": "",
+            "top2000_peak": None,
+        }
+        if self._running:
+            asyncio.create_task(self._restart_for_station())
+
+    async def _restart_for_station(self) -> None:
+        await self.restart_stream()
+        if self.config.get("output_mode") == "sonos" and self.sonos_active:
+            self._schedule_sonos_switch("radio", 0)
+        elif self.config.get("output_mode") == "chromecast" and self.chromecast_active:
+            self._schedule_chromecast_switch("radio", 0)
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -388,14 +438,14 @@ class RadioStreamManager:
         return info
 
     async def _track_poll_loop(self) -> None:
-        """Politely fetch current NPO Radio 2 track (with HD cover + Top 2000 stats) and Sonos Now Playing."""
+        """Politely fetch the active station's current track (with HD cover + Top 2000 stats) and Sonos Now Playing."""
         headers = {"User-Agent": "Top2000NonStop/1.0", "Accept": "application/json"}
         tick = 0
         while self._running:
             try:
                 if tick % 3 == 0:
                     async with httpx.AsyncClient(timeout=8.0) as client:
-                        resp = await client.get("https://www.nporadio2.nl/api/tracks", headers=headers)
+                        resp = await client.get(profile_for(self.config).tracks_api_url, headers=headers)
                         if resp.status_code == 200:
                             data = resp.json()
                             items = data.get("data") if isinstance(data, dict) else data
@@ -435,7 +485,7 @@ class RadioStreamManager:
                                     self._current_track_start = start_dt
                                     self._current_track_end = end_dt
                                     self.radio_now_playing = {
-                                        "source": "NPO Radio 2",
+                                        "source": self.station_name,
                                         "title": title,
                                         "artist": artist,
                                         "artwork_url": hd_art,
@@ -511,6 +561,8 @@ class RadioStreamManager:
             "outros_heard": self._outros_heard_in_break,
             "stream_status": self.stream_status,
             "stream_error": self.stream_error,
+            "station": profile_for(self.config).key,
+            "station_name": self.station_name,
             "buffered_seconds": round(self.audio_buffer.buffered_seconds(), 1),
             "sonos_active": self.sonos_active,
             "chromecast_active": self.chromecast_active,
@@ -555,6 +607,7 @@ class RadioStreamManager:
         now_override: float | None = None,
         dt_override: datetime | None = None,
         is_mid_break: bool = False,
+        schedule_output: bool = True,
     ) -> None:
         now = time.monotonic() if now_override is None else now_override
         prev_mode = self.mode
@@ -615,6 +668,8 @@ class RadioStreamManager:
             }
         )
 
+        if not schedule_output:
+            return
         if self.config.get("output_mode") == "sonos" and self.sonos_active:
             self._schedule_sonos_switch(new_mode, fade_start_delay_ms)
         elif self.config.get("output_mode") == "chromecast" and self.chromecast_active:
@@ -662,10 +717,11 @@ class RadioStreamManager:
             port,
             self.server_port,
             bool(self.config.get("sonos_use_delayed_stream", True)),
-            str(self.config.get("stream_url", "https://icecast.omroep.nl/radio2-bb-mp3")),
+            resolve_stream_url(self.config),
             name,
+            self.station_name,
         )
-        ev = self._add_event("info", f"Chromecast ({res['device']}) speelt Radio 2 ({res['stream_label']})")
+        ev = self._add_event("info", f"Chromecast ({res['device']}) speelt {self.station_name} ({res['stream_label']})")
         self._broadcast({"type": "event", "event": ev})
         return res
 
@@ -727,10 +783,11 @@ class RadioStreamManager:
                 speaker_ip,
                 self.server_port,
                 bool(self.config.get("sonos_use_delayed_stream", True)),
-                str(self.config.get("stream_url", "https://icecast.omroep.nl/radio2-bb-mp3")),
+                resolve_stream_url(self.config),
                 fade_s,
+                station_name=self.station_name,
             )
-            ev = self._add_event("info", f"Sonos ({res['speaker']}) speelt Radio 2 ({res['stream_label']})")
+            ev = self._add_event("info", f"Sonos ({res['speaker']}) speelt {self.station_name} ({res['stream_label']})")
             self._broadcast({"type": "event", "event": ev})
             return res
         else:
@@ -776,7 +833,7 @@ class RadioStreamManager:
         if target_mode == "commercial":
             self._switch_mode(
                 "commercial",
-                "Direct naar Spotify (lopend reclameblok) — keert bij outro automatisch terug naar Radio 2",
+                f"Direct naar Spotify (lopend reclameblok) — keert bij outro automatisch terug naar {self.station_name}",
                 "manual",
                 fade_start_delay_ms=0,
                 is_mid_break=mid_break,
@@ -792,7 +849,7 @@ class RadioStreamManager:
         else:
             self._switch_mode(
                 "radio",
-                "Handmatig teruggeschakeld naar Radio 2",
+                f"Handmatig teruggeschakeld naar {self.station_name}",
                 "manual",
                 fade_start_delay_ms=0,
             )
@@ -876,10 +933,10 @@ class RadioStreamManager:
             return
 
         if skip_news and self._outros_heard_in_break == 0 and not in_news_window:
-            reason = f"Reclame-outro buiten nieuws-venster (:58-:02) herkend ({jingle_name}, {int(score * 100)}%) -> Radio 2"
+            reason = f"Reclame-outro buiten nieuws-venster (:58-:02) herkend ({jingle_name}, {int(score * 100)}%) -> {self.station_name}"
         else:
             label = "Outro 2/2" if (skip_news and self._outros_heard_in_break >= 1) else "Reclame-outro"
-            reason = f"{prefix}{label} herkend ({jingle_name}, {int(score * 100)}%) -> Radio 2"
+            reason = f"{prefix}{label} herkend ({jingle_name}, {int(score * 100)}%) -> {self.station_name}"
 
         self._switch_mode(
             "radio",
@@ -925,7 +982,7 @@ class RadioStreamManager:
             else:
                 self._switch_mode(
                     "radio",
-                    "Test-simulatie: reclame-outro herkend -> Radio 2",
+                    f"Test-simulatie: reclame-outro herkend -> {self.station_name}",
                     "outro",
                     fade_start_delay_ms=0,
                     score=0.91,
@@ -1098,7 +1155,7 @@ class RadioStreamManager:
                         if (now - self._news_started_at) >= 300.0:
                             self._switch_mode(
                                 "radio",
-                                "Geen 2e reclameblok herkend binnen 5 min na outro 1 -> automatisch terug naar Radio 2",
+                                f"Geen 2e reclameblok herkend binnen 5 min na outro 1 -> automatisch terug naar {self.station_name}",
                                 "safety",
                                 fade_start_delay_ms=0,
                             )
@@ -1108,7 +1165,7 @@ class RadioStreamManager:
                         if timeout_min > 0 and (now - base) >= timeout_min * 60.0:
                             self._switch_mode(
                                 "radio",
-                                f"Automatisch terugschakelen: na {timeout_min:g} min automatisch terug naar Radio 2",
+                                f"Automatisch terugschakelen: na {timeout_min:g} min automatisch terug naar {self.station_name}",
                                 "safety",
                                 fade_start_delay_ms=0,
                             )
@@ -1164,6 +1221,8 @@ class RadioStreamManager:
                     {
                         "type": "tick",
                         "mode": self.mode,
+                        "station": profile_for(self.config).key,
+                        "station_name": self.station_name,
                         "news_stage": self._news_stage,
                         "outros_heard": self._outros_heard_in_break,
                         "stream_status": self.stream_status,
@@ -1197,7 +1256,7 @@ class RadioStreamManager:
         """Continuously fetch Icecast MP3 stream, fill delayed buffer, and decode PCM (PyAV or FFmpeg)."""
         backoff = 1.0
         while self._running:
-            url = str(self.config.get("stream_url", "https://icecast.omroep.nl/radio2-bb-mp3"))
+            url = resolve_stream_url(self.config)
             self.stream_status = "connecting"
             self.stream_error = ""
             self.detector.reset_stream_state()
@@ -1330,7 +1389,7 @@ class RadioStreamManager:
                         self.stream_status = "live"
                         self.stream_error = ""
                         backoff = 1.0
-                        self._add_event("info", "Verbonden met NPO Radio 2 live stream")
+                        self._add_event("info", f"Verbonden met {self.station_name} live stream")
 
                         async for chunk in resp.aiter_bytes(chunk_size=4096):
                             if not self._running:

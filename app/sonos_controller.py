@@ -183,8 +183,9 @@ class SonosController:
         use_delayed_stream: bool = True,
         direct_stream_url: str = "https://icecast.omroep.nl/radio2-bb-mp3",
         fade_seconds: float = 1.6,
+        station_name: str = "NPO Radio 2",
     ) -> dict[str, Any]:
-        """Fade Sonos smoothly back to NPO Radio 2 (delayed LAN stream or direct Icecast)."""
+        """Fade Sonos smoothly back to the radio station (delayed LAN stream or direct Icecast)."""
         with self._lock:
             coord, grp = self._get_coordinator_and_group(speaker_ip)
             cur_vol = self._get_volume(coord, grp)
@@ -199,14 +200,14 @@ class SonosController:
             else:
                 clean = direct_stream_url.replace("https://", "").replace("http://", "")
                 uri = f"x-rincon-mp3radio://{clean}"
-                stream_label = "Directe NPO Radio 2 stream"
+                stream_label = f"Directe {station_name} stream"
 
             half_fade = max(0.3, min(2.5, fade_seconds * 0.5))
             try:
                 if cur_vol > 2:
                     self._fade_volume(coord, grp, cur_vol, 0, half_fade)
                 self._capture_queue_resume_state(coord)
-                coord.play_uri(uri, title="NPO Radio 2 (Live)")
+                coord.play_uri(uri, title=f"{station_name} (Live)")
                 time.sleep(0.25)
                 self._fade_volume(coord, grp, 0, target_vol, half_fade)
                 return {"ok": True, "speaker": coord.player_name, "uri": uri, "stream_label": stream_label}
