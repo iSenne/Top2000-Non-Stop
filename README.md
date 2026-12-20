@@ -215,6 +215,7 @@ Elke instelling is te zetten met een omgevingsvariabele. Voorrang, van laag naar
 | `NONSTOP_MQTT_INSTANCE_ID` | `top2000-nonstop` | Client-id bij de broker en id in de unieke ids van de entiteiten; per instantie uniek, letters, cijfers, `_` en `-` (geen `/`). Kies een eigen waarde, zie [Beveiliging](#beveiliging). **Alleen via env.** |
 | `NONSTOP_DATA_DIR` | `/data` (in het image), anders de app-map | Map voor `config.json` en `logs/`; moet beschrijfbaar zijn. Leeg is niet de standaard van het image: dan schrijft de app in de app-map (`/app`), buiten het volume, en met een alleen-lezen root-bestandssysteem lukt dat niet. Laat hem in de container op `/data` staan. |
 | `PORT` | `8000` | Poort van de webinterface en van de vertraagde stream voor de Sonos |
+| `TZ` | `Europe/Amsterdam` (in het image) | Tijdzone van de tijden in de webinterface en van de app-logs. De nieuws- en reclamevensters rekenen altijd in Nederlandse tijd. |
 
 ### Home Assistant (MQTT)
 
