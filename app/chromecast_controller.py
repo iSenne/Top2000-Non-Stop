@@ -456,6 +456,7 @@ class ChromecastController:
         use_delayed_stream: bool,
         direct_stream_url: str,
         device_name: str = "Chromecast",
+        station_name: str = "NPO Radio 2",
     ) -> dict[str, Any]:
         if use_delayed_stream:
             lan_ip = get_local_ip_for_target(host)
@@ -463,7 +464,7 @@ class ChromecastController:
             stream_label = f"Vertraagde stream ({lan_ip})"
         else:
             stream_url = direct_stream_url
-            stream_label = "Directe NPO Radio 2 stream"
+            stream_label = f"Directe {station_name} stream"
 
         with self._open_socket(host, port) as sock:
             _write_framed(sock, SENDER_ID, RECEIVER_ID, NS_CONNECTION, {"type": "CONNECT"})
@@ -496,7 +497,7 @@ class ChromecastController:
                         "contentType": "audio/mpeg",
                         "metadata": {
                             "metadataType": 3,
-                            "title": "NPO Radio 2 Live",
+                            "title": f"{station_name} Live",
                             "artist": "Top 2000 Non-Stop",
                         },
                     },
