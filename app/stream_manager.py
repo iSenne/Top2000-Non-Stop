@@ -707,8 +707,9 @@ class RadioStreamManager:
             sonos_delay_ms = fade_start_delay_ms
             if detection:
                 # Fade-out must finish when the tune reaches the speaker.
-                lead_s = float(self.config.get("delay_seconds", 4.0)) - float(self.config.get("fade_out_seconds", 1.0))
-                sonos_delay_ms = int(max(0.0, lead_s) * 1000)
+                delay_s = float(self.config.get("delay_seconds", 4.0))
+                fade_out_s = float(self.config.get("fade_out_seconds", 1.0))
+                sonos_delay_ms = int(max(0.0, delay_s - fade_out_s) * 1000)
             self._schedule_sonos_switch(new_mode, sonos_delay_ms, guarded=event_type in AUTOMATIC_SWITCH_EVENTS)
         elif self.config.get("output_mode") == "chromecast" and self.chromecast_active:
             self._schedule_chromecast_switch(new_mode, fade_start_delay_ms)
