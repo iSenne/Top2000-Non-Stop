@@ -18,7 +18,7 @@ import numpy as np
 
 from .clock import now_local, to_local
 from .chromecast_controller import ChromecastController
-from .config import LOGS_DIR, ConfigError, find_ffmpeg, load_config, save_config
+from .config import LOGS_DIR, ConfigError, find_ffmpeg, load_config, public_config, save_config
 from .stations import profile_for, resolve_stream_url
 from .detector import JingleDetector, SAMPLE_RATE
 from .sonos_controller import SonosController
@@ -274,6 +274,10 @@ class RadioStreamManager:
         return profile_for(self.config).name
 
     @property
+    def news_stage(self) -> str:
+        return self._news_stage
+
+    @property
     def stream_status(self) -> str:
         return self._stream_status
 
@@ -293,6 +297,7 @@ class RadioStreamManager:
         elif old_url != new_url and self._running:
             self._add_event("info", f"Radiostream gewijzigd naar {new_url}")
             asyncio.create_task(self.restart_stream())
+        self._broadcast({"type": "config", "config": public_config(self.config)})
         return self.config
 
     def _apply_station_change(self) -> None:
@@ -640,7 +645,7 @@ class RadioStreamManager:
                     1,
                 ),
             },
-            "config": self.config,
+            "config": public_config(self.config),
             "jingles": self.detector.list_jingles(),
             "events": list(self.events),
             "history": list(self.score_history),

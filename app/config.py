@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import sys
 from collections.abc import Mapping
@@ -70,7 +71,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "chromecast_model": "",
     "chromecast_spotify_device_id": "",
     "chromecast_spotify_device_name": "",
+    "mqtt_host": "",  # empty: no MQTT bridge
+    "mqtt_port": 1883,
+    "mqtt_username": "",
+    "mqtt_password": "",
+    "mqtt_base_topic": "top2000-nonstop",
+    "mqtt_discovery_prefix": "homeassistant",
+    "mqtt_instance_id": "top2000-nonstop",
 }
+
+SECRET_MASK = "********"
+TOPIC_PATTERN = r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*"
 
 
 @dataclass(frozen=True)
@@ -80,6 +91,9 @@ class KeySpec:
     choices: tuple | None = None
     min: float | None = None
     max: float | None = None
+    pattern: str | None = None  # full match for str values
+    writable: bool = True  # False: env only, never from REST/MQTT or config.json
+    secret: bool = False  # masked wherever the config leaves the process
 
 
 KEY_SPECS: dict[str, KeySpec] = {
@@ -100,7 +114,16 @@ KEY_SPECS: dict[str, KeySpec] = {
     "diag_log_max_mb": KeySpec(min=1, max=10000),
     "news_window_end_minute": KeySpec(min=-1, max=12),
     "chromecast_port": KeySpec(min=1, max=65535),
+    # Env only: a REST-writable broker host would send the broker login to any host on the LAN.
+    "mqtt_host": KeySpec(writable=False),
+    "mqtt_port": KeySpec(min=1, max=65535, writable=False),
+    "mqtt_username": KeySpec(writable=False),
+    "mqtt_password": KeySpec(writable=False, secret=True),
+    "mqtt_base_topic": KeySpec(pattern=TOPIC_PATTERN, writable=False),
+    "mqtt_discovery_prefix": KeySpec(pattern=TOPIC_PATTERN, writable=False),
+    "mqtt_instance_id": KeySpec(pattern=TOPIC_PATTERN, writable=False),
 }
+_NO_SPEC = KeySpec()
 
 # Once in config.json these stay there, also at their default value.
 STICKY_KEYS = frozenset({"fade_out_seconds", "fade_in_seconds"})
@@ -116,9 +139,19 @@ class ConfigError(ValueError):
     """An invalid configuration value; the (Dutch) message names the key."""
 
 
+def public_config(cfg: Mapping[str, Any]) -> dict[str, Any]:
+    """The config as it may leave the process: secret values masked, an empty one stays empty."""
+    return {
+        key: (SECRET_MASK if value else "") if KEY_SPECS.get(key, _NO_SPEC).secret else value
+        for key, value in cfg.items()
+    }
+
+
 def _expectation(default: Any, spec: KeySpec | None) -> str:
     if spec is not None and spec.choices is not None:
         return "verwacht een van: " + ", ".join(str(c) for c in spec.choices)
+    if spec is not None and spec.pattern is not None:
+        return "verwacht letters, cijfers, _ en -, delen gescheiden door /"
     if isinstance(default, bool):
         return "verwacht ja/nee (true/false)"
     if isinstance(default, int | float):
@@ -160,6 +193,9 @@ class ConfigStore:
         return self._coerce(key, value, label=key)
 
     def apply(self, updates: dict[str, Any]) -> dict[str, Any]:
+        for key in updates:
+            if key in self._defaults and not KEY_SPECS.get(key, _NO_SPEC).writable:
+                raise ConfigError(f"{key} is alleen in te stellen met omgevingsvariabele {self._env_name(key)}")
         checked = {key: self.validate(key, val) for key, val in updates.items() if key in self._defaults}
         overrides = {**self._unsaved, **self._read_overrides(), **checked}
         overrides = {
@@ -216,7 +252,7 @@ class ConfigStore:
         return raw
 
     def _error(self, key: str, label: str, value: Any, expectation: str) -> ConfigError:
-        shown = "" if "password" in key.lower() else f": {value!r}"
+        shown = "" if KEY_SPECS.get(key, _NO_SPEC).secret or "password" in key.lower() else f": {value!r}"
         return ConfigError(f"Ongeldige waarde voor {label}{shown} ({expectation})")
 
     def _coerce(self, key: str, value: Any, label: str) -> Any:
@@ -245,6 +281,8 @@ class ConfigStore:
             if spec.min is not None and value < spec.min:
                 ok = False
             if spec.max is not None and value > spec.max:
+                ok = False
+            if spec.pattern is not None and not re.fullmatch(spec.pattern, value):
                 ok = False
         if not ok:
             raise self._error(key, label, value, expectation)
@@ -281,6 +319,13 @@ class ConfigStore:
         overrides: dict[str, Any] = {}
         for key, value in saved.items():
             if key not in self._defaults:
+                continue
+            if not KEY_SPECS.get(key, _NO_SPEC).writable:
+                self._warn_once(
+                    "config.json: %s is alleen in te stellen met omgevingsvariabele %s; waarde genegeerd",
+                    key,
+                    self._env_name(key),
+                )
                 continue
             try:
                 checked = self.validate(key, value)
