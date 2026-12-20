@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, AsyncGenerator
 
@@ -234,6 +234,7 @@ class RadioStreamManager:
         self._outros_heard_in_break: int = 0
         self._last_intro_heard_at: float = 0.0
         self._last_outro_heard_at: float = 0.0
+        self._last_timer_dt: datetime | None = None
         self._news_stage: str = ""  # "" | "news_traffic" | "second_block"
         self._news_started_at: float | None = None
         self._started_mid_commercial: bool = False
@@ -1166,9 +1167,32 @@ class RadioStreamManager:
                         current_dt=dt_override,
                     )
 
+    @staticmethod
+    def _boundary_passed(prev: datetime, cur: datetime, minute: int) -> bool:
+        """True if a local xx:MM:00 lies in (prev, cur]. Compared in UTC, where it is unambiguous
+        across DST changes (Amsterdam offsets are whole hours, so the UTC minute is the same)."""
+        end = cur.astimezone(UTC)
+        boundary = end.replace(minute=minute, second=0, microsecond=0)
+        if boundary > end:
+            boundary -= timedelta(hours=1)
+        return prev.astimezone(UTC) < boundary <= end
+
     def check_timers(self, now: float, dt: datetime | None = None) -> None:
-        """Safety net: normal block timeout and 'no 2nd block after news' timeout."""
+        """Safety net: fixed return minute, normal block timeout and 'no 2nd block after news' timeout."""
+        cur = to_local(dt) if dt is not None else now_local()
+        prev, self._last_timer_dt = self._last_timer_dt, cur
         if self.mode != "commercial" or self._commercial_started_at is None:
+            return
+        minute = int(self.config.get("force_radio_minute", -1))
+        if minute >= 0 and prev is not None and self._boundary_passed(prev, cur, minute):
+            self._switch_mode(
+                "radio",
+                f"Vast terugkeertijdstip (:{minute:02d}) -> automatisch terug naar {self.station_name}",
+                "force",
+                fade_start_delay_ms=0,
+                now_override=now,
+                dt_override=dt,
+            )
             return
         if self._news_stage == "news_traffic" and self._news_started_at is not None:
             if (now - self._news_started_at) >= 300.0:
