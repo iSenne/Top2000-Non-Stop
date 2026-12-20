@@ -1,11 +1,12 @@
 # Builder: install the pinned wheels into a venv; only the venv reaches the final image.
-FROM python:3.12.16-slim-bookworm AS builder
+# The base is pinned by tag and multi-arch index digest, so a re-pushed tag cannot change the build.
+FROM python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS builder
 
 COPY requirements.txt constraints.txt /tmp/
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt -c /tmp/constraints.txt
 
-FROM python:3.12.16-slim-bookworm
+FROM python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 # Install FFmpeg for decoding jingles and live NPO Radio 2 Icecast audio
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
