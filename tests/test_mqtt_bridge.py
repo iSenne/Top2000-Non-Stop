@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiomqtt import Message, MqttError
 
-from app import config
+from app import config, mqtt_bridge
 from app.config import ConfigError, ConfigStore
 from app.mqtt_bridge import MqttBridge
 from app.stream_manager import RadioStreamManager
@@ -55,15 +55,26 @@ FAVORITES = [{"title": "Lijst A", "uri": "x-a"}, {"title": "Lijst B", "uri": "x-
 
 
 class FakeSonos:
-    def __init__(self):
+    def __init__(self, discover_failures=0, failure="raise"):
         self.discover_calls: list[str] = []
+        self.discover_failures = discover_failures
+        self.failure = failure  # "raise", or "empty" as the real one returns when no speaker answers
+        self.stop_calls: list[str] = []
 
     def discover_speakers(self, manual_ip=""):
         self.discover_calls.append(manual_ip)
+        if self.discover_failures:
+            self.discover_failures -= 1
+            if self.failure == "empty":
+                return []
+            raise OSError("speaker unreachable")
         return list(SPEAKERS)
 
     def list_favorites(self, speaker_ip):
         return list(FAVORITES)
+
+    def stop(self, speaker_ip):
+        self.stop_calls.append(speaker_ip)
 
 
 class FakeBroker:
@@ -77,6 +88,7 @@ class FakeBroker:
         self.client_kwargs: list[dict] = []
         self.incoming: asyncio.Queue = asyncio.Queue()
         self.connected = False
+        self.fail_publish = False  # the connection is gone: publishing raises
 
     def factory(self, *args, **kwargs):
         self.client_kwargs.append(kwargs)
@@ -107,6 +119,8 @@ class FakeClient:
         self.broker.connected = False
 
     async def publish(self, topic, payload=None, qos=0, retain=False, **kwargs):
+        if self.broker.fail_publish:
+            raise MqttError("connection lost")
         self.broker.publishes.append((topic, payload, retain))
 
     async def subscribe(self, topic, qos=0, **kwargs):
@@ -255,7 +269,10 @@ def test_commands_pass_validation_or_change_nothing(manager, caplog, entity, pay
 
 
 def test_buttons_and_active_switch_call_the_rest_functions(manager):
-    manager.start_sonos_playback = AsyncMock()
+    async def start():
+        manager.sonos_active = True
+
+    manager.start_sonos_playback = AsyncMock(side_effect=start)
     manager.stop_sonos_playback = AsyncMock()
     modes = []
     manager.set_manual_mode = lambda mode, mid_break=False: modes.append(mode)
@@ -275,6 +292,65 @@ def test_buttons_and_active_switch_call_the_rest_functions(manager):
         await bridge.stop()
 
     asyncio.run(scenario())
+
+
+async def send_then_sync(broker, topic, payload):
+    """Send a command, then one with a visible result; commands are handled in order."""
+    broker.send(topic, payload)
+    broker.send(f"{BASE}/skip_news/set", "OFF")
+    await until(lambda: broker.state(f"{BASE}/skip_news/state") == "OFF")
+
+
+@pytest.mark.parametrize(("active", "paused"), [(True, ["192.0.2.10"]), (False, [])])
+def test_active_off_pauses_the_speaker_only_while_active(manager, active, paused):
+    manager.sonos_active = active
+    broker = FakeBroker()
+
+    async def scenario():
+        bridge = await connected_bridge(manager, broker)
+        await send_then_sync(broker, f"{BASE}/active/set", "OFF")
+        await bridge.stop()
+
+    asyncio.run(scenario())
+    assert manager.sonos.stop_calls == paused
+
+
+def test_a_speaker_change_while_active_stops_the_old_speaker(manager):
+    manager.sonos_active = True
+    broker = FakeBroker()
+
+    async def scenario():
+        bridge = await connected_bridge(manager, broker)
+        broker.send(f"{BASE}/speaker/set", "Woonkamer")
+        await until(lambda: manager.config["sonos_speaker_ip"] == "192.0.2.11")
+        await bridge.stop()
+
+    asyncio.run(scenario())
+    assert manager.sonos.stop_calls == ["192.0.2.10"]
+    assert manager.sonos_active is False
+
+
+def test_an_oversized_payload_is_dropped_before_decoding(manager, caplog):
+    broker = FakeBroker()
+
+    async def scenario():
+        bridge = await connected_bridge(manager, broker)
+        await send_then_sync(broker, f"{BASE}/station/set", "3fm" + " " * 300)  # strip() would accept it
+        await bridge.stop()
+
+    with caplog.at_level(logging.WARNING, logger="app.mqtt_bridge"):
+        asyncio.run(scenario())
+    assert manager.config["station"] == "radio2"
+    assert [r.getMessage() for r in caplog.records] == ["MQTT: commando voor Zender genegeerd: langer dan 256 bytes"]
+    assert broker.client_kwargs[0]["max_queued_incoming_messages"] == 100
+
+
+@pytest.mark.parametrize(
+    ("status", "shown"), [("live", "live"), ("connecting", "connecting"), ("reconnecting", "error"), ("stopped", "connecting")]
+)
+def test_stream_sensor_shows_a_failed_stream_as_error(manager, status, shown):
+    manager.stream_status = status
+    assert MqttBridge(manager)._states()["stream"] == shown
 
 
 def test_states_are_published_only_on_change(manager):
@@ -330,19 +406,49 @@ def test_options_refresh_on_connect_and_on_speaker_change_only(manager):
     assert manager.sonos.discover_calls == ["192.0.2.10", "192.0.2.11"]
 
 
-def test_connect_failures_retry_with_backoff_and_never_log_the_password(manager, caplog):
-    errors = [MqttError(f"auth failed for user x password {PASSWORD}") for _ in range(8)]
-    broker = FakeBroker(connect_errors=errors)
-    delays = []
+@pytest.mark.parametrize("failure", ["raise", "empty"])
+def test_a_failed_options_fetch_is_retried_while_the_list_is_empty(manager, monkeypatch, failure):
+    manager.sonos = FakeSonos(discover_failures=1, failure=failure)
+    monkeypatch.setattr(mqtt_bridge, "OPTIONS_RETRY_S", 0.02)  # the follower's timeout, in real time
+    now = [0.0]
+    broker = FakeBroker()
 
+    async def scenario():
+        bridge = MqttBridge(manager, client_factory=broker.factory, sleep=no_sleep, clock=lambda: now[0])
+        await bridge.start()
+        await until(lambda: len(manager.sonos.discover_calls) == 1)
+        for _ in range(5):
+            manager._broadcast({"type": "tick"})
+        await asyncio.sleep(0.1)  # triggers and timeouts, but the retry time has not come
+        assert len(manager.sonos.discover_calls) == 1
+        now[0] += 1  # no trigger: the follower's timeout retries on its own
+        await until(lambda: broker.state(f"{BASE}/speaker/state") == "Keuken")
+        await asyncio.sleep(0.1)
+        await bridge.stop()
+
+    asyncio.run(scenario())
+    assert len(manager.sonos.discover_calls) == 2  # the list is known now: no more retries
+    assert "Woonkamer" in discovery(broker)["homeassistant/select/inst1/speaker/config"]["options"]
+
+
+def backoff_bridge(manager, broker, delays, now):
     async def recording_sleep(delay):
         delays.append(delay)
         await asyncio.sleep(0)
 
+    return MqttBridge(manager, client_factory=broker.factory, sleep=recording_sleep, clock=lambda: now[0])
+
+
+def test_connect_failures_retry_with_backoff_and_never_log_the_password(manager, caplog):
+    errors = [MqttError(f"auth failed for user x password {PASSWORD}") for _ in range(8)]
+    broker = FakeBroker(connect_errors=errors)
+    delays, now = [], [0.0]
+
     async def scenario():
-        bridge = MqttBridge(manager, client_factory=broker.factory, sleep=recording_sleep)
+        bridge = backoff_bridge(manager, broker, delays, now)
         await bridge.start()
         await until(lambda: broker.state(f"{BASE}/availability") == "online")
+        now[0] += 60  # a session that lasted a minute resets the backoff
         broker.incoming.put_nowait(MqttError(f"lost: {PASSWORD}"))
         await until(lambda: len(delays) == 9)
         await bridge.stop()
@@ -355,6 +461,157 @@ def test_connect_failures_retry_with_backoff_and_never_log_the_password(manager,
     for record in caplog.records:
         text = record.getMessage() + (logging.Formatter().formatException(record.exc_info) if record.exc_info else "")
         assert PASSWORD not in text
+
+
+def test_a_connection_that_drops_at_once_keeps_doubling_the_backoff(manager):
+    broker = FakeBroker()
+    delays, now = [], [0.0]
+
+    async def scenario():
+        bridge = backoff_bridge(manager, broker, delays, now)
+        await bridge.start()
+        await until(lambda: broker.state(f"{BASE}/availability") == "online")
+        for _ in range(4):  # e.g. a second client with the same id kicks the bridge off each time
+            broker.incoming.put_nowait(MqttError("session taken over"))
+        await until(lambda: len(delays) == 4)
+        await bridge.stop()
+
+    asyncio.run(scenario())
+    assert delays == [1, 2, 4, 8]
+
+
+def other_tasks():
+    return [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+
+
+def test_stop_during_the_backoff_returns_at_once_and_leaves_no_task(manager):
+    broker = FakeBroker(connect_errors=[MqttError("refused")])
+
+    async def scenario():
+        bridge = MqttBridge(manager, client_factory=broker.factory)  # real sleep: 1 s backoff
+        await bridge.start()
+        task = bridge._task
+        await until(lambda: broker.client_kwargs)
+        await asyncio.sleep(0.02)
+        assert not broker.connected and len(broker.client_kwargs) == 1  # in the backoff sleep
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        await asyncio.wait_for(bridge.stop(), 0.5)  # a safety net only: stop() swallows the cancel
+        return task, other_tasks(), loop.time() - began
+
+    task, others, took = asyncio.run(scenario())
+    assert took < 0.2
+    assert task.done()
+    assert others == []
+    assert manager._ws_clients == set()
+
+
+def test_a_command_running_when_the_session_drops_completes(manager):
+    broker = FakeBroker()
+
+    async def scenario():
+        started, release, reconnect = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        done, sleeps = [], []
+
+        async def slow_start():
+            started.set()
+            await release.wait()
+            manager.sonos_active = True
+            done.append(True)
+
+        async def gated_sleep(delay):
+            sleeps.append(delay)
+            await reconnect.wait()
+
+        manager.start_sonos_playback = slow_start
+        bridge = MqttBridge(manager, client_factory=broker.factory, sleep=gated_sleep)
+        await bridge.start()
+        await until(lambda: broker.state(f"{BASE}/speaker/state") == "Keuken")
+        broker.send(f"{BASE}/active/set", "ON")
+        await asyncio.wait_for(started.wait(), 2)
+        broker.fail_publish = True  # the broker is gone: the next state publish ends the session
+        manager.blocks_skipped = 5
+        manager._broadcast({"type": "tick"})
+        await until(lambda: sleeps)
+        release.set()
+        await until(lambda: done)
+        broker.fail_publish = False
+        reconnect.set()
+        await until(lambda: broker.state(f"{BASE}/active/state") == "ON")
+        await bridge.stop()
+
+    asyncio.run(scenario())
+
+
+def test_a_hung_command_from_a_dropped_session_is_cancelled_after_a_bound(manager, monkeypatch, caplog):
+    monkeypatch.setattr(mqtt_bridge, "LEFTOVER_COMMAND_TIMEOUT_S", 0.1)
+    broker = FakeBroker()
+    seen = []
+
+    async def scenario():
+        started, reconnect = asyncio.Event(), asyncio.Event()
+
+        async def hung_start():
+            started.set()
+            try:
+                await asyncio.Event().wait()  # never set
+            except asyncio.CancelledError:
+                seen.append("cancelled")
+                raise
+
+        async def gated_sleep(delay):
+            await reconnect.wait()
+
+        manager.start_sonos_playback = hung_start
+        bridge = MqttBridge(manager, client_factory=broker.factory, sleep=gated_sleep)
+        await bridge.start()
+        await until(lambda: broker.state(f"{BASE}/speaker/state") == "Keuken")
+        broker.send(f"{BASE}/active/set", "ON")
+        await asyncio.wait_for(started.wait(), 2)
+        broker.fail_publish = True
+        manager.blocks_skipped = 5
+        manager._broadcast({"type": "tick"})
+        await until(lambda: not broker.connected)
+        broker.fail_publish = False
+        reconnect.set()
+        await until(lambda: broker.connected)
+        broker.send(f"{BASE}/skip_news/set", "OFF")  # the new session's first command
+        await until(lambda: broker.state(f"{BASE}/skip_news/state") == "OFF")
+        await bridge.stop()
+
+    with caplog.at_level(logging.WARNING, logger="app.mqtt_bridge"):
+        asyncio.run(scenario())
+    assert seen == ["cancelled"]
+    assert [r.getMessage() for r in caplog.records if "afgebroken" in r.getMessage()] == ["MQTT: vorig commando na 0.1 s afgebroken"]
+
+
+@pytest.mark.parametrize(("finishes", "outcome"), [(True, ["done"]), (False, ["cancelled"])])
+def test_stop_waits_a_bounded_time_for_a_running_command(manager, monkeypatch, finishes, outcome):
+    monkeypatch.setattr(mqtt_bridge, "COMMAND_DRAIN_TIMEOUT_S", 0.2)
+    broker = FakeBroker()
+    seen = []
+
+    async def scenario():
+        started = asyncio.Event()
+
+        async def slow_start():
+            started.set()
+            try:
+                await asyncio.sleep(0.05 if finishes else 10)
+            except asyncio.CancelledError:
+                seen.append("cancelled")
+                raise
+            seen.append("done")
+
+        manager.start_sonos_playback = slow_start
+        bridge = await connected_bridge(manager, broker)
+        broker.send(f"{BASE}/active/set", "ON")
+        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.wait_for(bridge.stop(), 1)
+        return other_tasks()
+
+    assert asyncio.run(scenario()) == []
+    assert seen == outcome
 
 
 def test_stop_publishes_offline_and_keeps_retained_states(manager):

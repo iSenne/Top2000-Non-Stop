@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -22,7 +23,17 @@ logger = logging.getLogger(__name__)
 DEVICE_NAME = "Top 2000 Non-Stop"
 BACKOFF_START_S = 1.0
 BACKOFF_MAX_S = 60.0
+# Only a session that lasted this long resets the backoff; one that drops at once (a duplicate
+# client id, a refused subscribe) keeps doubling it.
+BACKOFF_RESET_AFTER_S = 60.0
 STOP_PUBLISH_TIMEOUT_S = 2.0
+COMMAND_DRAIN_TIMEOUT_S = 5.0
+LEFTOVER_COMMAND_TIMEOUT_S = 30.0  # SoCo calls time out after 20 s; a start makes several
+# A broker client could otherwise fill memory: the longest valid value is a favourite title.
+MAX_PAYLOAD_BYTES = 256
+MAX_QUEUED_MESSAGES = 100
+# While the speaker list is unknown (speaker off, fetch failed), retry at most this often.
+OPTIONS_RETRY_S = 60.0
 # Home Assistant wants a select's state among its options; this stands in for "nothing chosen".
 SELECT_PLACEHOLDER = "-"
 STATION_LABELS = {key: profile.name for key, profile in PROFILES.items()}
@@ -79,10 +90,12 @@ class MqttBridge:
         client_factory: Callable[..., Any] | None = None,
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._manager = manager
         self._factory = client_factory
         self._sleep = sleep
+        self._clock = clock
         self._task: asyncio.Task | None = None
         self._client: Any = None
         self._queue: asyncio.Queue | None = None
@@ -91,7 +104,10 @@ class MqttBridge:
         self._speakers: dict[str, str] = {}  # label -> ip, from the last discovery
         self._favorites: list[str] = []
         self._options_ip: str | None = None  # speaker ip the options were fetched for
+        self._options_failed = False
+        self._options_retry_at = 0.0
         self._refresh_task: asyncio.Task | None = None
+        self._commands: set[asyncio.Task] = set()
         self._password = ""
 
     # -- lifecycle ----------------------------------------------------------------------------
@@ -114,6 +130,7 @@ class MqttBridge:
             "password": self._password or None,
             "identifier": self._instance,
             "will": aiomqtt.Will(self._availability, "offline", qos=1, retain=True),
+            "max_queued_incoming_messages": MAX_QUEUED_MESSAGES,  # aiomqtt drops the overflow
         }
         self._queue = self._manager.register_ws()
         self._task = asyncio.create_task(self._run(self._factory or aiomqtt.Client))
@@ -132,9 +149,20 @@ class MqttBridge:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+        await self._drain_commands(COMMAND_DRAIN_TIMEOUT_S)  # a running Sonos start/stop finishes
         if self._queue is not None:
             self._manager.unregister_ws(self._queue)
             self._queue = None
+
+    async def _drain_commands(self, timeout: float) -> bool:
+        """Wait for running commands up to timeout, then cancel the rest; True if any was cancelled."""
+        if not self._commands:
+            return False
+        _, pending = await asyncio.wait(set(self._commands), timeout=timeout)
+        for command in pending:
+            command.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        return bool(pending)
 
     # -- connection ---------------------------------------------------------------------------
 
@@ -145,23 +173,23 @@ class MqttBridge:
         host, port = self._client_kwargs["hostname"], self._client_kwargs["port"]
         delay = BACKOFF_START_S
         while True:
-            connected = False
+            connected_at: float | None = None
             try:
                 async with factory(**self._client_kwargs) as client:
                     self._client = client
-                    connected = True
+                    connected_at = self._clock()
                     logger.info("MQTT verbonden met %s:%s", host, port)
                     await self._session(client)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - any failure means: wait, then reconnect
-                if connected:
+                if connected_at is not None and self._clock() - connected_at >= BACKOFF_RESET_AFTER_S:
                     delay = BACKOFF_START_S
                 logger.warning(
                     "MQTT-verbinding met %s:%s %s (%s: %s); nieuwe poging over %g s",
                     host,
                     port,
-                    "verbroken" if connected else "mislukt",
+                    "mislukt" if connected_at is None else "verbroken",
                     type(exc).__name__,
                     self._scrub(str(exc)),
                     delay,
@@ -199,7 +227,9 @@ class MqttBridge:
     async def _follow(self, client: Any) -> None:
         assert self._queue is not None
         while True:
-            await self._queue.get()
+            # The timeout lets a failed options fetch retry even when no state changes.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._queue.get(), OPTIONS_RETRY_S)
             while not self._queue.empty():
                 self._queue.get_nowait()
             self._maybe_refresh_options(client)
@@ -276,7 +306,8 @@ class MqttBridge:
             "radio_now_playing": _track(m.radio_now_playing),
             "spotify_now_playing": "" if m.mode == "radio" else _track(m.sonos_now_playing),
             "blocks_skipped": str(m.blocks_skipped),
-            "stream": m.stream_status if m.stream_status in ("live", "error") else "connecting",
+            # The manager sets "reconnecting" after a stream failure, together with stream_error.
+            "stream": {"live": "live", "reconnecting": "error", "error": "error"}.get(m.stream_status, "connecting"),
             "station": STATION_LABELS[profile_for(cfg).key],
             "speaker": speaker or str(cfg.get("sonos_speaker_name") or "") or SELECT_PLACEHOLDER,
             "playlist": str(cfg.get("sonos_favorite_title") or "") or SELECT_PLACEHOLDER,
@@ -288,24 +319,48 @@ class MqttBridge:
     # -- speaker and playlist options ---------------------------------------------------------
 
     def _maybe_refresh_options(self, client: Any) -> None:
+        if self._refresh_task is not None and not self._refresh_task.done():
+            return
         ip = str(self._manager.config.get("sonos_speaker_ip", "")).strip()
-        if ip == self._options_ip or (self._refresh_task is not None and not self._refresh_task.done()):
+        retry = self._options_failed and self._clock() >= self._options_retry_at
+        if ip == self._options_ip and not retry:
             return
         self._options_ip = ip
         self._refresh_task = asyncio.create_task(self._refresh_options(client, ip))
 
     async def _refresh_options(self, client: Any, ip: str) -> None:
         sonos = self._manager.sonos
+        failed = False
         try:
             speakers = await asyncio.to_thread(sonos.discover_speakers, ip)
-            favorites = await asyncio.to_thread(sonos.list_favorites, ip) if ip else []
-        except Exception as exc:  # noqa: BLE001 - SoCo raises many types; the options stay as they were
-            logger.warning("MQTT: Sonos-spelers of -favorieten niet op te halen (%s)", type(exc).__name__)
-            return
-        self._speakers = {str(s["group_label"]): str(s["ip"]) for s in speakers if s.get("group_label") and s.get("ip")}
-        self._favorites = list(dict.fromkeys(str(f["title"]) for f in favorites if f.get("title")))
+        except Exception as exc:  # noqa: BLE001 - SoCo raises many types; the old list stays
+            failed = True
+            self._log_options_failure("spelers", exc)
+        else:
+            found = {str(s["group_label"]): str(s["ip"]) for s in speakers if s.get("group_label") and s.get("ip")}
+            if found:
+                self._speakers = found
+            else:  # discover_speakers swallows its errors: no speaker found is a failure too
+                failed = True
+        if not ip:
+            self._favorites = []
+        else:
+            try:
+                favorites = await asyncio.to_thread(sonos.list_favorites, ip)
+            except Exception as exc:  # noqa: BLE001 - as above; a good speaker list is kept
+                failed = True
+                self._log_options_failure("favorieten", exc)
+            else:
+                self._favorites = list(dict.fromkeys(str(f["title"]) for f in favorites if f.get("title")))
+        self._options_failed = failed
+        self._options_retry_at = self._clock() + OPTIONS_RETRY_S
         await self._publish_discovery(client)
         await self._publish_states(client)
+
+    def _log_options_failure(self, what: str, exc: Exception) -> None:
+        # Warn once per run of failures: a speaker that is off would otherwise warn every minute.
+        level = logging.DEBUG if self._options_failed else logging.WARNING
+        logger.log(level, "MQTT: Sonos-%s niet op te halen (%s); later nieuwe poging", what, type(exc).__name__)
 
     # -- commands -----------------------------------------------------------------------------
 
@@ -319,14 +374,27 @@ class MqttBridge:
             logger.info("MQTT: bewaard commando voor %s genegeerd", entity.name)
             return
         raw = message.payload
+        if isinstance(raw, bytes | bytearray | str) and len(raw) > MAX_PAYLOAD_BYTES:
+            logger.warning("MQTT: commando voor %s genegeerd: langer dan %d bytes", entity.name, MAX_PAYLOAD_BYTES)
+            return
         payload = (raw.decode("utf-8", "replace") if isinstance(raw, bytes | bytearray) else str(raw)).strip()
+        # One left over from a dropped session runs first, but a hung one must not block every session.
+        if await self._drain_commands(LEFTOVER_COMMAND_TIMEOUT_S):
+            logger.warning("MQTT: vorig commando na %g s afgebroken", LEFTOVER_COMMAND_TIMEOUT_S)
+        # Shielded: a session drop cancels the listener, not a Sonos start halfway through.
+        command = asyncio.create_task(self._run_command(entity, payload))
+        self._commands.add(command)
+        command.add_done_callback(self._commands.discard)
+        await asyncio.shield(command)
+        await self._publish_states(client)
+
+    async def _run_command(self, entity: Entity, payload: str) -> None:
         try:
             await self._command(entity, payload)
         except (CommandRejected, ConfigError) as exc:
             logger.warning("MQTT: waarde %r voor %s geweigerd (%s)", payload[:60], entity.name, exc)
         except Exception as exc:  # noqa: BLE001 - a failing command must not end the session
             logger.warning("MQTT: commando voor %s mislukt (%s: %s)", entity.name, type(exc).__name__, self._scrub(str(exc)))
-        await self._publish_states(client)
 
     async def _command(self, entity: Entity, payload: str) -> None:
         m = self._manager
@@ -336,7 +404,8 @@ class MqttBridge:
                 if not m.sonos_active:
                     await m.start_sonos_playback()
             elif payload == "OFF":
-                await m.stop_sonos_playback()
+                if m.sonos_active:  # inactive: the speaker is the user's, leave it alone (spec §5)
+                    await m.stop_sonos_playback()
             else:
                 raise CommandRejected("verwacht ON of OFF")
         elif key == "to_spotify":
