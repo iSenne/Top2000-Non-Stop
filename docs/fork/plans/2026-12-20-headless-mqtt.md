@@ -433,6 +433,8 @@ rebase-merge.
 
 ### Task 10: MQTT and Home Assistant discovery (§7)
 
+> **Changed 2026-12-20:** the `mqtt_*` keys became env-only (security review): REST, MQTT and config.json cannot set them, and every config exit leaves them out entirely instead of masking the password. The `"********"` round-trip below was not built.
+
 **Files:**
 - Create: `app/mqtt_bridge.py`, `tests/test_mqtt_bridge.py`
 - Modify: `requirements.txt` (`aiomqtt`), `app/config.py` (MQTT keys), `app/main.py` (start/stop the
