@@ -115,3 +115,41 @@ def test_outro_message_names_the_active_station():
     messages = [e["message"] for e in manager.events]
     assert any("NPO 3FM" in m for m in messages)
     assert not any("Radio 2" in m for m in messages)
+
+
+def test_station_switch_clears_the_spot_pause_tracker(monkeypatch):
+    async def scenario():
+        manager = RadioStreamManager()
+        manager._pause_window_60s.append((1.0, 1))
+        manager._spot_pauses_60s = 3
+        manager._pause_sec_start = 5.0
+        manager._pause_sec_sil_ms = 400
+        manager.update_config({"station": "3fm"})
+        assert len(manager._pause_window_60s) == 0
+        assert (manager._spot_pauses_60s, manager._pause_sec_start, manager._pause_sec_sil_ms) == (0, 0.0, 0)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "restarts"),
+    [("", "https://example.test/s.mp3", 1), ("https://example.test/a.mp3", "https://example.test/b.mp3", 1), ("", RADIO2, 0)],
+)
+def test_custom_stream_url_change_restarts_the_stream(monkeypatch, first, second, restarts):
+    async def scenario():
+        manager = RadioStreamManager()
+        manager._running = True
+        calls = []
+
+        async def fake_restart():
+            calls.append(1)
+
+        monkeypatch.setattr(manager, "restart_stream", fake_restart)
+        manager.update_config({"stream_url": first})
+        await _drain()
+        calls.clear()
+        manager.update_config({"stream_url": second})
+        await _drain()
+        assert len(calls) == restarts
+
+    asyncio.run(scenario())

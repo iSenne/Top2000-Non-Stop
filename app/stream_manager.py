@@ -18,7 +18,7 @@ import numpy as np
 
 from .clock import now_local, to_local
 from .chromecast_controller import ChromecastController
-from .config import LOGS_DIR, find_ffmpeg, load_config, save_config
+from .config import LOGS_DIR, ConfigError, find_ffmpeg, load_config, save_config
 from .stations import profile_for, resolve_stream_url
 from .detector import JingleDetector, SAMPLE_RATE
 from .sonos_controller import SonosController
@@ -135,6 +135,20 @@ class DelayedAudioBuffer:
                     await asyncio.sleep(wait_seconds)
 
 
+def _server_port() -> int:
+    """PORT from the environment (the port Sonos/Chromecast fetch the stream from); empty means 8000."""
+    raw = os.environ.get("PORT", "").strip()
+    if not raw:
+        return 8000
+    try:
+        port = int(raw)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"Ongeldige waarde voor PORT: {raw!r} (verwacht een geheel getal tussen 1 en 65535)")
+    return port
+
+
 class RadioStreamManager:
     """Manages live Radio 2 stream ingest, jingle detection, state machine, and WS clients."""
 
@@ -149,7 +163,7 @@ class RadioStreamManager:
         self.chromecast_active: bool = False
         self._sonos_switch_task: asyncio.Task | None = None
         self._chromecast_switch_task: asyncio.Task | None = None
-        self.server_port: int = int(os.environ.get("PORT", "8000"))
+        self.server_port: int = _server_port()
         self._oembed_cache: dict[str, str] = {}
         self.radio_now_playing: dict[str, Any] = {
             "source": profile_for(self.config).name,
@@ -275,6 +289,10 @@ class RadioStreamManager:
         self._peak_intro_window.clear()
         self._peak_outro_window.clear()
         self.detector.reset_stream_state()
+        self._pause_window_60s.clear()
+        self._spot_pauses_60s = 0
+        self._pause_sec_start = 0.0
+        self._pause_sec_sil_ms = 0
         self._current_radio_track = ""
         self._current_track_start = ""
         self._current_track_end = ""

@@ -10,8 +10,7 @@ import webbrowser
 
 import uvicorn
 
-from app.config import BASE_DIR, CONFIG_PATH, IS_FROZEN
-from app.main import app as fastapi_app
+from app.config import CONFIG_PATH, DATA_DIR, IS_FROZEN
 
 PORT = int(os.environ.get("TOP2000_PORT", "8000"))
 URL = f"http://127.0.0.1:{PORT}"
@@ -37,13 +36,17 @@ def _open_browser_when_ready() -> None:
 
 def main() -> None:
     multiprocessing.freeze_support()
+    # The manager reads PORT when app.main is imported, so Sonos/Chromecast URLs use the launcher's port.
+    os.environ.setdefault("PORT", str(PORT))
+    from app.main import app as fastapi_app
+
     print("=" * 62)
     print("   Top 2000 Non-Stop  |  NPO Radio 2 Reclame-Vervanger")
     print("=" * 62)
     print(f"  Webinterface : {URL}")
     if IS_FROZEN:
         print(f"  Instellingen : {CONFIG_PATH}")
-        print(f"  Gegevensmap  : {BASE_DIR}")
+        print(f"  Gegevensmap  : {DATA_DIR}")
     print("  Sluit dit venster (of druk op Ctrl+C) om te stoppen.")
     print("=" * 62)
     print()
