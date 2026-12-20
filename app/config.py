@@ -45,6 +45,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "delay_seconds": 4.0,
     "crossfade_seconds": 2.0,
     "safety_timeout_minutes": 8.0,
+    "force_radio_minute": -1,  # return to the radio at xx:MM:00 while in a block; -1 = off
     "cooldown_seconds": 12.0,
     "skip_news_and_traffic": True,
     "news_window_end_minute": -1,  # last minute of the :58 news window; -1 follows the station
@@ -87,6 +88,7 @@ KEY_SPECS: dict[str, KeySpec] = {
     "delay_seconds": KeySpec(min=0, max=20),
     "crossfade_seconds": KeySpec(min=0, max=10),
     "safety_timeout_minutes": KeySpec(min=0, max=60),
+    "force_radio_minute": KeySpec(min=-1, max=59),
     "cooldown_seconds": KeySpec(min=0, max=120),
     "news_window_end_minute": KeySpec(min=-1, max=12),
     "chromecast_port": KeySpec(min=1, max=65535),

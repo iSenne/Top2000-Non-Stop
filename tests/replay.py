@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 FIXTURES = Path(__file__).parent / "fixtures" / "replay"
-SWITCH_EVENTS = ("intro", "outro", "safety")
+SWITCH_EVENTS = ("intro", "outro", "safety", "force")
 
 
 def load_lines(fixture: Path) -> list[dict[str, Any]]:
