@@ -182,7 +182,8 @@ class SonosController:
         port: int = 8000,
         use_delayed_stream: bool = True,
         direct_stream_url: str = "https://icecast.omroep.nl/radio2-bb-mp3",
-        fade_seconds: float = 1.6,
+        fade_out_s: float = 1.0,
+        fade_in_s: float = 1.0,
         station_name: str = "NPO Radio 2",
     ) -> dict[str, Any]:
         """Fade Sonos smoothly back to the radio station (delayed LAN stream or direct Icecast)."""
@@ -202,14 +203,13 @@ class SonosController:
                 uri = f"x-rincon-mp3radio://{clean}"
                 stream_label = f"Directe {station_name} stream"
 
-            half_fade = max(0.3, min(2.5, fade_seconds * 0.5))
             try:
                 if cur_vol > 2:
-                    self._fade_volume(coord, grp, cur_vol, 0, half_fade)
+                    self._fade_volume(coord, grp, cur_vol, 0, fade_out_s)
                 self._capture_queue_resume_state(coord)
                 coord.play_uri(uri, title=f"{station_name} (Live)")
                 time.sleep(0.25)
-                self._fade_volume(coord, grp, 0, target_vol, half_fade)
+                self._fade_volume(coord, grp, 0, target_vol, fade_in_s)
                 return {"ok": True, "speaker": coord.player_name, "uri": uri, "stream_label": stream_label}
             except Exception:
                 self._set_volume(coord, grp, target_vol)
@@ -220,7 +220,8 @@ class SonosController:
         speaker_ip: str,
         favorite_title: str,
         new_track: bool = False,
-        fade_seconds: float = 1.6,
+        fade_out_s: float = 1.0,
+        fade_in_s: float = 1.0,
     ) -> dict[str, Any]:
         """Fade Sonos smoothly to a Sonos Favorite (Spotify playlist), resuming or shuffling."""
         with self._lock:
@@ -241,11 +242,10 @@ class SonosController:
             if cur_vol > 2:
                 self._last_saved_volume = cur_vol
 
-            half_fade = max(0.3, min(2.5, fade_seconds * 0.5))
             detail = "op shuffle"
             try:
                 if cur_vol > 2:
-                    self._fade_volume(coord, grp, cur_vol, 0, half_fade)
+                    self._fade_volume(coord, grp, cur_vol, 0, fade_out_s)
 
                 played_via = "queue"
                 try:
@@ -327,7 +327,7 @@ class SonosController:
                     )
 
                 time.sleep(0.25)
-                self._fade_volume(coord, grp, 0, target_vol, half_fade)
+                self._fade_volume(coord, grp, 0, target_vol, fade_in_s)
                 return {
                     "ok": True,
                     "speaker": coord.player_name,

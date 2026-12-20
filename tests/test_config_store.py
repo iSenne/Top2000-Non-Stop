@@ -11,7 +11,6 @@ from app.config import ConfigError, ConfigStore
 
 ROOT = Path(__file__).resolve().parent.parent
 
-
 def make(tmp_path, environ=None, saved=None):
     path = tmp_path / "config.json"
     if saved is not None:
