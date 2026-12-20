@@ -85,6 +85,7 @@ def test_minute_59_fires_at_the_hour_edge_only_once():
     assert modes["14:58:59"] == "commercial"
     assert modes["14:59:00"] == "radio"
     assert modes["15:00:00"] == "radio"
+    assert sum(1 for e in manager.events if e["type"] == "force") == 1
 
 
 @pytest.mark.parametrize(

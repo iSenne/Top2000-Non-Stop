@@ -14,7 +14,7 @@ from app.sonos_guard import PlayerSnapshot, SonosGuard, Verdict
 from app.stream_manager import RadioStreamManager
 from tests.test_fades import fake_controller
 
-OUR_STREAM = "x-rincon-mp3radio://10.0.0.5:8000/api/radio-stream?sonos=1"
+OUR_STREAM = "x-rincon-mp3radio://192.0.2.5:8000/api/radio-stream?sonos=1"
 DIRECT_STREAM = "x-rincon-mp3radio://icecast.omroep.nl/radio2-bb-mp3"
 NOW = 1000.0
 # Shapes read from real speakers (ids and addresses replaced).

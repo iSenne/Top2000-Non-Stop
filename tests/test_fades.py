@@ -27,12 +27,23 @@ def test_fade_defaults(tmp_path):
     assert (eff["fade_out_seconds"], eff["fade_in_seconds"]) == (1.0, 1.0)
 
 
-@pytest.mark.parametrize("key", ["fade_out_seconds", "fade_in_seconds"])
-@pytest.mark.parametrize("value", [11, -1])
-def test_fade_out_of_range_is_rejected(tmp_path, key, value):
-    store, _ = make(tmp_path)
-    with pytest.raises(ConfigError):
-        store.apply({key: value})
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("fade_out_seconds", 11),
+        ("fade_out_seconds", -1),
+        ("fade_out_seconds", 30),
+        ("fade_in_seconds", 11),
+        ("fade_in_seconds", -1),
+        ("force_radio_minute", 75),
+    ],
+)
+def test_out_of_range_is_rejected_and_leaves_the_file_unchanged(tmp_path, key, value):
+    store, path = make(tmp_path, {"delay_seconds": 6})
+    before = path.read_bytes()
+    with pytest.raises(ConfigError, match=key):
+        store.apply({"delay_seconds": 7, key: value})
+    assert path.read_bytes() == before
 
 
 def test_old_crossfade_migrates_to_both_fades_and_keeps_them(tmp_path):
