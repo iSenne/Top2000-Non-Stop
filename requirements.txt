@@ -5,3 +5,4 @@ numpy>=1.26.0
 scipy>=1.13.0
 websockets>=13.0
 soco>=0.30.0
+tzdata>=2024.1

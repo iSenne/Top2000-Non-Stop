@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import queue
 import subprocess
 import threading
@@ -15,6 +16,7 @@ from typing import Any, AsyncGenerator
 import httpx
 import numpy as np
 
+from .clock import now_local, to_local
 from .chromecast_controller import ChromecastController
 from .config import LOGS_DIR, find_ffmpeg, load_config, save_config
 from .detector import JingleDetector, SAMPLE_RATE
@@ -146,7 +148,7 @@ class RadioStreamManager:
         self.chromecast_active: bool = False
         self._sonos_switch_task: asyncio.Task | None = None
         self._chromecast_switch_task: asyncio.Task | None = None
-        self.server_port: int = 8000
+        self.server_port: int = int(os.environ.get("PORT", "8000"))
         self._oembed_cache: dict[str, str] = {}
         self.radio_now_playing: dict[str, Any] = {
             "source": "NPO Radio 2",
@@ -556,7 +558,7 @@ class RadioStreamManager:
     ) -> None:
         now = time.monotonic() if now_override is None else now_override
         prev_mode = self.mode
-        cur_min = (dt_override or datetime.now()).minute
+        cur_min = (to_local(dt_override) if dt_override else now_local()).minute
         already_after_news = 2 <= cur_min <= 12
 
         if prev_mode == "commercial" and self._commercial_started_at is not None:
@@ -809,13 +811,13 @@ class RadioStreamManager:
     @staticmethod
     def _is_top_of_hour_news_window(dt: datetime | None = None) -> bool:
         """True around the top of the hour (:58 through :02), when NPO Radio 2 news & traffic start."""
-        cur = dt or datetime.now()
+        cur = to_local(dt) if dt else now_local()
         return cur.minute >= 58 or cur.minute <= 2
 
     @staticmethod
     def _is_commercial_window(dt: datetime | None = None) -> bool:
         """True during Radio 2's hourly commercial/news window (:54 through :12)."""
-        cur = dt or datetime.now()
+        cur = to_local(dt) if dt else now_local()
         return cur.minute >= 54 or cur.minute <= 12
 
     def _effective_intro_threshold(self, dt: datetime | None = None) -> float:
@@ -823,7 +825,7 @@ class RadioStreamManager:
         - Daytime/evening (06:00-23:59) inside :54-:12: base - 8% (min 36%, default 37%)
         - Overnight (00:00-05:59) or mid-hour (:13-:53): base + 5% (max 65%, default 50%).
         """
-        cur = dt or datetime.now()
+        cur = to_local(dt) if dt else now_local()
         base = float(self.config.get("intro_threshold", 0.45))
         if cur.hour >= 6 and self._is_commercial_window(cur):
             return max(0.36, round(base - 0.08, 3))
@@ -1028,7 +1030,7 @@ class RadioStreamManager:
 
         elif self.mode in ("commercial", "manual_spotify"):
             skip_news = bool(self.config.get("skip_news_and_traffic", False))
-            cur_min = (dt_override or datetime.now()).minute
+            cur_min = (to_local(dt_override) if dt_override else now_local()).minute
             # Detect Intro 2 after news/traffic.
             # If Outro 1 was missed, only allow fallback Intro 2 after :02 (minute 2..12) so an
             # Outro 1 at :59-:01 can never accidentally masquerade as Intro 2.
