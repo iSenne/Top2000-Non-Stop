@@ -1161,32 +1161,39 @@ class RadioStreamManager:
                         current_dt=dt_override,
                     )
 
+    def check_timers(self, now: float, dt: datetime | None = None) -> None:
+        """Safety net: normal block timeout and 'no 2nd block after news' timeout."""
+        if self.mode != "commercial" or self._commercial_started_at is None:
+            return
+        if self._news_stage == "news_traffic" and self._news_started_at is not None:
+            if (now - self._news_started_at) >= 300.0:
+                self._switch_mode(
+                    "radio",
+                    f"Geen 2e reclameblok herkend binnen 5 min na outro 1 -> automatisch terug naar {self.station_name}",
+                    "safety",
+                    fade_start_delay_ms=0,
+                    now_override=now,
+                    dt_override=dt,
+                )
+        else:
+            timeout_min = float(self.config.get("safety_timeout_minutes", 8.0))
+            base = self._phase_started_at if self._phase_started_at is not None else self._commercial_started_at
+            if timeout_min > 0 and (now - base) >= timeout_min * 60.0:
+                self._switch_mode(
+                    "radio",
+                    f"Automatisch terugschakelen: na {timeout_min:g} min automatisch terug naar {self.station_name}",
+                    "safety",
+                    fade_start_delay_ms=0,
+                    now_override=now,
+                    dt_override=dt,
+                )
+
     async def _telemetry_loop(self) -> None:
         """Broadcast live telemetry at 5 Hz and enforce the safety-net timeout."""
         while self._running:
             try:
                 now = time.monotonic()
-
-                # Safety net check (covers both normal block timeout and 'no 2nd block after news' timeout)
-                if self.mode == "commercial" and self._commercial_started_at is not None:
-                    if self._news_stage == "news_traffic" and self._news_started_at is not None:
-                        if (now - self._news_started_at) >= 300.0:
-                            self._switch_mode(
-                                "radio",
-                                f"Geen 2e reclameblok herkend binnen 5 min na outro 1 -> automatisch terug naar {self.station_name}",
-                                "safety",
-                                fade_start_delay_ms=0,
-                            )
-                    else:
-                        timeout_min = float(self.config.get("safety_timeout_minutes", 8.0))
-                        base = self._phase_started_at if self._phase_started_at is not None else self._commercial_started_at
-                        if timeout_min > 0 and (now - base) >= timeout_min * 60.0:
-                            self._switch_mode(
-                                "radio",
-                                f"Automatisch terugschakelen: na {timeout_min:g} min automatisch terug naar {self.station_name}",
-                                "safety",
-                                fade_start_delay_ms=0,
-                            )
+                self.check_timers(now)
 
                 if self.stream_status == "live" and (now - self._log_last_sample_at) >= 1.0:
                     self._log_last_sample_at = now

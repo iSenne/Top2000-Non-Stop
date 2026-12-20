@@ -1,0 +1,242 @@
+{
+ "3fm-2026-12-20-1055": [
+  {
+   "ts": "2026-12-20T10:55:49+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "",
+   "message": "Reclame-intro herkend (intro.mp4 (kern), 50%) -> Spotify"
+  },
+  {
+   "ts": "2026-12-20T11:00:41+01:00",
+   "event": "outro",
+   "mode_after": "commercial",
+   "news_stage_after": "news_traffic",
+   "message": "Outro 1/2 rond heel uur herkend (outro.mp4, 49%) — nieuws & verkeer worden overgeslagen (wacht op 2e outro)"
+  },
+  {
+   "ts": "2026-12-20T11:03:21+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "second_block",
+   "message": "2e reclame-intro herkend (intro.mp4 (kern), 49%) na nieuws/verkeer — blijft op Spotify tot 2e outro"
+  },
+  {
+   "ts": "2026-12-20T11:07:19+01:00",
+   "event": "outro",
+   "mode_after": "radio",
+   "news_stage_after": "",
+   "message": "Outro 2/2 herkend (outro.mp4, 58%) -> Radio 2"
+  }
+ ],
+ "3fm-2026-12-20-1155": [
+  {
+   "ts": "2026-12-20T11:55:50+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "",
+   "message": "Reclame-intro herkend (intro.mp4 (kern), 48%) -> Spotify"
+  },
+  {
+   "ts": "2026-12-20T12:00:54+01:00",
+   "event": "outro",
+   "mode_after": "commercial",
+   "news_stage_after": "news_traffic",
+   "message": "Outro 1/2 rond heel uur herkend (outro.mp4, 70%) — nieuws & verkeer worden overgeslagen (wacht op 2e outro)"
+  },
+  {
+   "ts": "2026-12-20T12:03:29+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "second_block",
+   "message": "2e reclame-intro herkend (intro.mp4 (kern), 52%) na nieuws/verkeer — blijft op Spotify tot 2e outro"
+  },
+  {
+   "ts": "2026-12-20T12:07:28+01:00",
+   "event": "outro",
+   "mode_after": "radio",
+   "news_stage_after": "",
+   "message": "Outro 2/2 herkend (outro.mp4, 58%) -> Radio 2"
+  }
+ ],
+ "3fm-2026-12-20-1254": [
+  {
+   "ts": "2026-12-20T12:54:06+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "",
+   "message": "Reclame-intro herkend (intro.mp4 (kern), 44%) -> Spotify"
+  },
+  {
+   "ts": "2026-12-20T12:58:57+01:00",
+   "event": "outro",
+   "mode_after": "commercial",
+   "news_stage_after": "news_traffic",
+   "message": "Outro 1/2 rond heel uur herkend (outro.mp4, 70%) — nieuws & verkeer worden overgeslagen (wacht op 2e outro)"
+  },
+  {
+   "ts": "2026-12-20T13:01:25+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "second_block",
+   "message": "2e reclame-intro herkend (intro.mp4 (kern), 47%) na nieuws/verkeer — blijft op Spotify tot 2e outro"
+  },
+  {
+   "ts": "2026-12-20T13:04:32+01:00",
+   "event": "outro",
+   "mode_after": "radio",
+   "news_stage_after": "",
+   "message": "Outro 2/2 herkend (outro.mp4, 72%) -> Radio 2"
+  }
+ ],
+ "3fm-2026-12-20-1357": [
+  {
+   "ts": "2026-12-20T13:57:21+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "",
+   "message": "Reclame-intro herkend (intro.mp4 (kern), 54%) -> Spotify"
+  },
+  {
+   "ts": "2026-12-20T14:03:11+01:00",
+   "event": "outro",
+   "mode_after": "radio",
+   "news_stage_after": "",
+   "message": "Reclame-outro buiten nieuws-venster (:58-:02) herkend (outro.mp4, 66%) -> Radio 2"
+  },
+  {
+   "ts": "2026-12-20T14:05:51+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "",
+   "message": "Reclame-intro herkend (intro.mp4 (kern), 45%) -> Spotify"
+  },
+  {
+   "ts": "2026-12-20T14:09:57+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "second_block",
+   "message": "2e reclame-intro herkend (intro.mp4 (kern), 40%) na nieuws/verkeer — blijft op Spotify tot 2e outro"
+  },
+  {
+   "ts": "2026-12-20T14:17:57+01:00",
+   "event": "safety",
+   "mode_after": "radio",
+   "news_stage_after": "",
+   "message": "Automatisch terugschakelen: na 8 min automatisch terug naar Radio 2"
+  }
+ ],
+ "radio2-2026-12-20-1059": [
+  {
+   "ts": "2026-12-20T10:59:11+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "",
+   "message": "Reclame-intro herkend (intro.mp4 (kern), 44%) -> Spotify"
+  },
+  {
+   "ts": "2026-12-20T11:01:02+01:00",
+   "event": "outro",
+   "mode_after": "commercial",
+   "news_stage_after": "news_traffic",
+   "message": "Outro 1/2 rond heel uur herkend (outro.mp4, 84%) — nieuws & verkeer worden overgeslagen (wacht op 2e outro)"
+  },
+  {
+   "ts": "2026-12-20T11:04:21+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "second_block",
+   "message": "2e reclame-intro herkend (intro.mp4 (kern), 52%) na nieuws/verkeer — blijft op Spotify tot 2e outro"
+  },
+  {
+   "ts": "2026-12-20T11:06:40+01:00",
+   "event": "outro",
+   "mode_after": "radio",
+   "news_stage_after": "",
+   "message": "Outro 2/2 herkend (outro.mp4, 60%) -> Radio 2"
+  }
+ ],
+ "radio2-2026-12-20-1156": [
+  {
+   "ts": "2026-12-20T11:56:07+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "",
+   "message": "Reclame-intro herkend (intro.mp4 (kern), 46%) -> Spotify"
+  },
+  {
+   "ts": "2026-12-20T11:59:29+01:00",
+   "event": "outro",
+   "mode_after": "commercial",
+   "news_stage_after": "news_traffic",
+   "message": "Outro 1/2 rond heel uur herkend (outro.mp4, 48%) — nieuws & verkeer worden overgeslagen (wacht op 2e outro)"
+  },
+  {
+   "ts": "2026-12-20T12:02:21+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "second_block",
+   "message": "2e reclame-intro herkend (intro.mp4 (kern), 40%) na nieuws/verkeer — blijft op Spotify tot 2e outro"
+  },
+  {
+   "ts": "2026-12-20T12:06:04+01:00",
+   "event": "outro",
+   "mode_after": "radio",
+   "news_stage_after": "",
+   "message": "Outro 2/2 herkend (outro.mp4, 63%) -> Radio 2"
+  }
+ ],
+ "radio2-2026-12-20-1256": [
+  {
+   "ts": "2026-12-20T12:56:43+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "",
+   "message": "Reclame-intro herkend (intro.mp4 (kern), 48%) -> Spotify"
+  },
+  {
+   "ts": "2026-12-20T12:58:50+01:00",
+   "event": "outro",
+   "mode_after": "commercial",
+   "news_stage_after": "news_traffic",
+   "message": "Outro 1/2 rond heel uur herkend (outro.mp4, 54%) — nieuws & verkeer worden overgeslagen (wacht op 2e outro)"
+  },
+  {
+   "ts": "2026-12-20T13:02:26+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "second_block",
+   "message": "2e reclame-intro herkend (intro.mp4 (kern), 42%) na nieuws/verkeer — blijft op Spotify tot 2e outro"
+  },
+  {
+   "ts": "2026-12-20T13:05:37+01:00",
+   "event": "outro",
+   "mode_after": "radio",
+   "news_stage_after": "",
+   "message": "Outro 2/2 herkend (outro.mp4, 54%) -> Radio 2"
+  }
+ ],
+ "radio2-2026-12-20-1400": [
+  {
+   "ts": "2026-12-20T14:00:43+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "",
+   "message": "Reclame-intro herkend (intro.mp4 (kern), 47%) -> Spotify"
+  },
+  {
+   "ts": "2026-12-20T14:04:21+01:00",
+   "event": "intro",
+   "mode_after": "commercial",
+   "news_stage_after": "second_block",
+   "message": "2e reclame-intro herkend (intro.mp4 (kern), 37%) na nieuws/verkeer — blijft op Spotify tot 2e outro"
+  },
+  {
+   "ts": "2026-12-20T14:07:07+01:00",
+   "event": "outro",
+   "mode_after": "radio",
+   "news_stage_after": "",
+   "message": "Outro 2/2 herkend (outro.mp4, 48%) -> Radio 2"
+  }
+ ]
+}
