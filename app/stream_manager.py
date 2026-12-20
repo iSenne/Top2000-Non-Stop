@@ -22,6 +22,7 @@ from .config import LOGS_DIR, ConfigError, find_ffmpeg, load_config, save_config
 from .stations import profile_for, resolve_stream_url
 from .detector import JingleDetector, SAMPLE_RATE
 from .sonos_controller import SonosController
+from .sonos_guard import SonosGuard, Verdict
 from .top2000_history import Top2000History
 
 try:
@@ -31,6 +32,9 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 DETECTION_LOG_PATH = LOGS_DIR / "detection_log.jsonl"
+# Switches the app makes on its own; only these first check whether the user took over the speaker.
+AUTOMATIC_SWITCH_EVENTS = frozenset({"intro", "outro", "safety", "force"})
+SONOS_GUARD_INTERVAL_S = 15.0
 
 
 class DelayedAudioBuffer:
@@ -163,6 +167,12 @@ class RadioStreamManager:
         self.chromecast_active: bool = False
         self._sonos_switch_task: asyncio.Task | None = None
         self._chromecast_switch_task: asyncio.Task | None = None
+        self.sonos_guard = SonosGuard()
+        self._sonos_guard_task: asyncio.Task | None = None
+        self._last_own_switch_at: float = float("-inf")
+        self._last_own_uri: str = ""
+        self._own_switches_running: int = 0
+        self._sonos_unreachable_logged: bool = False
         self.server_port: int = _server_port()
         self._oembed_cache: dict[str, str] = {}
         self.radio_now_playing: dict[str, Any] = {
@@ -340,6 +350,7 @@ class RadioStreamManager:
         self._ingest_task = asyncio.create_task(self._ingest_loop())
         self._broadcast_task = asyncio.create_task(self._telemetry_loop())
         self._track_poll_task = asyncio.create_task(self._track_poll_loop())
+        self._sonos_guard_task = asyncio.create_task(self._sonos_guard_loop())
 
     async def stop(self) -> None:
         self._running = False
@@ -349,6 +360,7 @@ class RadioStreamManager:
             self._sonos_switch_task,
             self._chromecast_switch_task,
             self._track_poll_task,
+            self._sonos_guard_task,
         ):
             if task and not task.done():
                 task.cancel()
@@ -361,6 +373,7 @@ class RadioStreamManager:
         self._sonos_switch_task = None
         self._chromecast_switch_task = None
         self._track_poll_task = None
+        self._sonos_guard_task = None
         self.stream_status = "stopped"
         self.audio_buffer.clear()
 
@@ -696,7 +709,7 @@ class RadioStreamManager:
                 # Fade-out must finish when the tune reaches the speaker.
                 lead_s = float(self.config.get("delay_seconds", 4.0)) - float(self.config.get("fade_out_seconds", 1.0))
                 sonos_delay_ms = int(max(0.0, lead_s) * 1000)
-            self._schedule_sonos_switch(new_mode, sonos_delay_ms)
+            self._schedule_sonos_switch(new_mode, sonos_delay_ms, guarded=event_type in AUTOMATIC_SWITCH_EVENTS)
         elif self.config.get("output_mode") == "chromecast" and self.chromecast_active:
             self._schedule_chromecast_switch(new_mode, fade_start_delay_ms)
 
@@ -774,7 +787,7 @@ class RadioStreamManager:
             except Exception as exc:
                 logger.warning("Kon Chromecast niet stoppen: %s", exc)
 
-    def _schedule_sonos_switch(self, target_mode: str, fade_start_delay_ms: int) -> None:
+    def _schedule_sonos_switch(self, target_mode: str, fade_start_delay_ms: int, guarded: bool = False) -> None:
         if self._sonos_switch_task and not self._sonos_switch_task.done():
             self._sonos_switch_task.cancel()
 
@@ -782,6 +795,8 @@ class RadioStreamManager:
             try:
                 if fade_start_delay_ms > 0:
                     await asyncio.sleep(fade_start_delay_ms / 1000.0)
+                if guarded and not await self._sonos_left_to_app():
+                    return
                 await self._execute_sonos_mode(target_mode)
             except asyncio.CancelledError:
                 pass
@@ -801,6 +816,15 @@ class RadioStreamManager:
         if not speaker_ip:
             raise ValueError("Kies eerst een Sonos-speaker in het Sonos-paneel.")
 
+        self._own_switches_running += 1
+        self._last_own_uri = ""
+        try:
+            return await self._play_sonos_mode(speaker_ip, target_mode)
+        finally:
+            self._own_switches_running -= 1
+            self._last_own_switch_at = time.monotonic()
+
+    async def _play_sonos_mode(self, speaker_ip: str, target_mode: str) -> dict[str, Any]:
         fade_out_s = float(self.config.get("fade_out_seconds", 1.0))
         fade_in_s = float(self.config.get("fade_in_seconds", 1.0))
         if target_mode == "radio":
@@ -814,6 +838,7 @@ class RadioStreamManager:
                 fade_in_s,
                 station_name=self.station_name,
             )
+            self._last_own_uri = str(res.get("uri", ""))
             ev = self._add_event("info", f"Sonos ({res['speaker']}) speelt {self.station_name} ({res['stream_label']})")
             self._broadcast({"type": "event", "event": ev})
             return res
@@ -829,6 +854,7 @@ class RadioStreamManager:
                 fade_out_s,
                 fade_in_s,
             )
+            self._last_own_uri = str(res.get("uri", ""))
             detail = res.get("detail", "op shuffle")
             ev = self._add_event("info", f"Sonos ({res['speaker']}) speelt '{res['favorite']}' ({detail})")
             self._broadcast({"type": "event", "event": ev})
@@ -854,6 +880,57 @@ class RadioStreamManager:
                 self._broadcast({"type": "event", "event": ev})
             except Exception as exc:
                 logger.warning("Kon Sonos niet pauzeren: %s", exc)
+            finally:
+                self._last_own_switch_at = time.monotonic()
+
+    async def check_sonos_once(self) -> None:
+        """Periodic check, so an intervention shows before the next break."""
+        if not self.sonos_active or self.config.get("output_mode") != "sonos":
+            return
+        if self._sonos_switch_task and not self._sonos_switch_task.done():
+            return  # a scheduled switch checks the speaker itself right before it plays
+        await self._sonos_left_to_app()
+
+    async def _sonos_left_to_app(self) -> bool:
+        """False when the app must not switch: it is inactive, or the user took over (it goes inactive now)."""
+        speaker_ip = str(self.config.get("sonos_speaker_ip", "")).strip()
+        if not speaker_ip:
+            return True
+        started = time.monotonic()
+        snap = await asyncio.to_thread(self.sonos.get_transport_snapshot, speaker_ip)
+        if not self.sonos_active:
+            return False
+        if self._own_switches_running or self._last_own_switch_at >= started:
+            return True  # the app played or stopped meanwhile: this snapshot may show a half-done switch
+        verdict = self.sonos_guard.decide(
+            snap,
+            now=time.monotonic(),
+            last_own_switch_at=self._last_own_switch_at,
+            stream_live=self.stream_status == "live",
+            own_uri=self._last_own_uri,
+        )
+        if verdict is Verdict.UNREACHABLE:
+            if not self._sonos_unreachable_logged:
+                logger.warning("Sonos niet bereikbaar; app blijft actief en probeert het opnieuw")
+                self._sonos_unreachable_logged = True
+            return True
+        self._sonos_unreachable_logged = False
+        if verdict is Verdict.USER_INTERVENED:
+            self.sonos_active = False
+            ev = self._add_event("info", f"Sonos met rust gelaten: {SonosGuard.reason(snap)}")
+            self._broadcast({"type": "event", "event": ev})
+            return False
+        return True
+
+    async def _sonos_guard_loop(self) -> None:
+        while self._running:
+            try:
+                await asyncio.sleep(SONOS_GUARD_INTERVAL_S)
+                await self.check_sonos_once()
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.debug("Sonos-controle mislukt: %s", exc)
 
     def set_manual_mode(self, target_mode: str, mid_break: bool = False) -> dict[str, Any]:
         if target_mode not in ("radio", "manual_spotify", "commercial"):

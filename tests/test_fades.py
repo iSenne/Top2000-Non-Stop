@@ -69,7 +69,7 @@ def test_sonos_fade_start_delay_for_detections(event_type, given_ms, expected_ms
     manager.sonos_active = True
     with patch.object(manager, "_schedule_sonos_switch") as sched:
         manager._switch_mode("commercial", "test", event_type, fade_start_delay_ms=given_ms, detection=True)
-    sched.assert_called_once_with("commercial", expected_ms)
+    sched.assert_called_once_with("commercial", expected_ms, guarded=True)
 
 
 def test_non_detection_switch_keeps_its_delay():
@@ -78,7 +78,7 @@ def test_non_detection_switch_keeps_its_delay():
     manager.sonos_active = True
     with patch.object(manager, "_schedule_sonos_switch") as sched:
         manager._switch_mode("commercial", "test", "intro", fade_start_delay_ms=0)
-    sched.assert_called_once_with("commercial", 0)
+    sched.assert_called_once_with("commercial", 0, guarded=True)
 
 
 def test_sonos_delay_floors_at_zero():
@@ -87,7 +87,7 @@ def test_sonos_delay_floors_at_zero():
     manager.sonos_active = True
     with patch.object(manager, "_schedule_sonos_switch") as sched:
         manager._switch_mode("radio", "test", "outro", fade_start_delay_ms=500, detection=True)
-    sched.assert_called_once_with("radio", 0)
+    sched.assert_called_once_with("radio", 0, guarded=True)
 
 
 def test_crossfade_that_derives_the_default_writes_nothing_and_does_not_mask_env(tmp_path):
@@ -104,7 +104,7 @@ def test_simulated_intro_on_sonos_is_immediate():
     manager.sonos_active = True
     with patch.object(manager, "_schedule_sonos_switch") as sched:
         manager.simulate_detection("intro")
-    sched.assert_called_once_with("commercial", 0)
+    sched.assert_called_once_with("commercial", 0, guarded=True)
 
 
 def fake_controller():
