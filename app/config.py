@@ -49,6 +49,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "safety_timeout_minutes": 8.0,
     "force_radio_minute": -1,  # return to the radio at xx:MM:00 while in a block; -1 = off
     "cooldown_seconds": 12.0,
+    "diag_log": "full",  # detection log: "full", "events" (no 1 Hz samples) or "off"
+    "diag_log_max_mb": 50,  # rotate detection_log.jsonl to .1 above this size
     "skip_news_and_traffic": True,
     "news_window_end_minute": -1,  # last minute of the :58 news window; -1 follows the station
     "new_track_each_break": False,
@@ -94,6 +96,8 @@ KEY_SPECS: dict[str, KeySpec] = {
     "safety_timeout_minutes": KeySpec(min=0, max=60),
     "force_radio_minute": KeySpec(min=-1, max=59),
     "cooldown_seconds": KeySpec(min=0, max=120),
+    "diag_log": KeySpec(choices=("full", "events", "off")),
+    "diag_log_max_mb": KeySpec(min=1, max=10000),
     "news_window_end_minute": KeySpec(min=-1, max=12),
     "chromecast_port": KeySpec(min=1, max=65535),
 }

@@ -423,11 +423,22 @@ class RadioStreamManager:
     def _write_diag_log(self, record: dict[str, Any]) -> None:
         """Append a compact JSON line to logs/detection_log.jsonl for offline accuracy analysis."""
         try:
-            payload = {"ts": datetime.now().isoformat(timespec="seconds"), **record}
-            line = json.dumps(payload, ensure_ascii=False) + "\n"
+            mode = self.config.get("diag_log", "full")
+            if mode == "off" or (mode == "events" and record.get("kind") == "sample"):
+                return
+            ts = now_local().replace(tzinfo=None).isoformat(timespec="seconds")
+            line = json.dumps({"ts": ts, **record}, ensure_ascii=False) + "\n"
+            max_bytes = int(self.config.get("diag_log_max_mb", 50)) * 1024 * 1024
             with self._log_lock:
-                DETECTION_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-                with DETECTION_LOG_PATH.open("a", encoding="utf-8") as f:
+                path = DETECTION_LOG_PATH
+                path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    size = path.stat().st_size
+                except FileNotFoundError:
+                    size = 0
+                if size and size + len(line.encode("utf-8")) > max_bytes:
+                    os.replace(path, path.with_name(path.name + ".1"))
+                with path.open("a", encoding="utf-8") as f:
                     f.write(line)
         except Exception:
             pass
