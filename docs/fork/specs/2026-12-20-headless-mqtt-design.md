@@ -247,7 +247,7 @@ elk een eigen `mqtt_base_topic` en `mqtt_instance_id`.
 
 | Type | Naam | Toestand / commando |
 |---|---|---|
-| switch | Actief | `sonos_active`; aan = `POST /api/sonos/start`, uit = stop (pauzeert speaker) |
+| switch | Actief | `sonos_active`; aan = `POST /api/sonos/start`, uit = stop (pauzeert speaker; alleen als de app actief is, anders gebeurt er niets) |
 | sensor | Bron | `radio` / `commercial` / `news` (nieuws overgeslagen) / `manual_spotify` |
 | sensor | Nu op de radio | "Artiest – Titel" van het zenderprofiel |
 | sensor | Nu op Spotify | titel/artiest van de Sonos tijdens reclame, anders leeg |
