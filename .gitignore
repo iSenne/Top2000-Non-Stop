@@ -16,6 +16,7 @@ android-app/local.properties
 # ---- Logs & tijdelijke analysebestanden ----
 logs/
 *.jsonl
+!tests/fixtures/replay/*.jsonl
 *.log
 
 # ---- Python & PyInstaller ----
