@@ -221,6 +221,8 @@ Elke instelling is te zetten met een omgevingsvariabele. Voorrang, van laag naar
 
 Zet `NONSTOP_MQTT_HOST` en de app meldt zich via MQTT-discovery als één apparaat "Top 2000 Non-Stop", met beschikbaarheid `online`/`offline` op `<basis-topic>/availability`. Valt de broker weg, dan blijven detectie en Sonos-sturing gewoon werken; de app probeert opnieuw te verbinden. Draai je twee instanties, geef ze dan elk een eigen `NONSTOP_MQTT_BASE_TOPIC` en `NONSTOP_MQTT_INSTANCE_ID`.
 
+Stap voor stap koppelen, een dashboardkaart, voorbeelden van automatiseringen en problemen oplossen: zie [docs/home-assistant.md](docs/home-assistant.md).
+
 | Type | Naam | Toestand / commando |
 |---|---|---|
 | switch | Actief | de app mag de Sonos aansturen; aan = starten, uit = stoppen (pauzeert de speaker, alleen als de app actief was) |
