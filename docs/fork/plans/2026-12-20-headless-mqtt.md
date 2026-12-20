@@ -246,6 +246,8 @@ rebase-merge.
 
 ### Task 5: Replay harness, news window per profile (A), confirmed second intro (B) (§4)
 
+> **Changed 2026-12-20:** B was dropped from the spec (owner) after the replay showed it returns to radio mid-block in two good Radio 2 blocks; only the harness, `check_timers` and A were built. Fixture `radio2-2026-12-20-1059` is a strict `xfail` (1 Hz bucket merges intro and outro peaks).
+
 **Files:**
 - Create: `tests/replay.py`, `tests/test_replay_blocks.py`, `tests/test_break_logic.py`,
   `tests/fixtures/replay/*.jsonl` and `tests/fixtures/replay/proef-events.json` (provided by the

@@ -16,7 +16,7 @@ liet zien dat de bestaande detectie op beide zenders grotendeels werkt. 3FM gebr
 STER-tunes als Radio 2 (kruiscorrelatie van de meegeleverde outro op beide opnames: 0,70–0,92). In de
 blokken rond 11:00, 12:00, 13:00 en 14:00 (Nederlandse tijd) eindigde Radio 2 elk blok op de juiste
 outro; om 14:00 werd outro 1 gemist en ving een reserve-route het op. Op 3FM gingen drie blokken goed
-en één mis, door twee fouten in de toestandslogica (zie 4). Vier uur meten op één zondag: genoeg om
+en één mis, door het nieuwsvenster en een regel in de toestandslogica (zie 4). Vier uur meten op één zondag: genoeg om
 door te gaan, niet om te zeggen dat het altijd werkt.
 
 ## Doelen
@@ -28,7 +28,7 @@ door te gaan, niet om te zeggen dat het altijd werkt.
    draaien.
 4. **Home Assistant-apparaat via MQTT** (discovery), optioneel; uit zonder broker-instellingen.
 5. **Speaker met rust laten** zodra de gebruiker hem zelf pauzeert, uitzet of op iets anders zet.
-6. **Betrouwbaarder terug naar de radio**: twee fouten uit de proef herstellen en een instelbaar
+6. **Betrouwbaarder terug naar de radio**: het nieuwsvenster per zender instellen en een instelbaar
    tijdstip waarop de app hoe dan ook terug naar de radio gaat.
 7. **Instelbare fades**: aparte duur voor zachter (naar reclame toe) en harder (na het wisselen).
 8. **Productierijpe container**: rootless, read-only root filesystem, vastgezette versies,
@@ -146,7 +146,7 @@ Nieuwe sleutel `station`: `radio2` (standaard, gedrag als upstream) of `3fm`. Ee
   Nu gebruikt ze `datetime.now()`, en de container draait op UTC.
 - De poort in de stream-URL voor de Sonos (`server_port`, nu vast `8000`) komt uit `PORT`.
 
-### 4. Toestandslogica: nieuwsvenster, tweede intro, vaste terugkeer
+### 4. Toestandslogica: nieuwsvenster en vaste terugkeer
 
 Gemeten op 3FM in het blok van 14:00 (2026-12-20, Nederlandse tijd, uit het detectielog):
 
@@ -165,21 +165,20 @@ eindtune lijkt op de kern van de intro.
 
 Upstream v1.5.4 (na de proef) zet een blok dat tussen :02 en :12 begint direct op "tweede blok" en
 telt de schakelende intro als intro. Volgens de code was het blok van 14:00 daarmee bij 14:09:59
-geëindigd, maar met het nieuws op de radio; afgespeeld is dat niet. B blijft nodig voor de
-reserve-route: een blok dat vóór :02 begon zonder herkende outro 1 (zoals Radio 2 om 14:00) staat na
-150 s open voor een "2e intro", en dan kan het begin van de eindtune de eindtune zelf blokkeren.
+geëindigd, maar met het nieuws op de radio. Het opnieuw afspelen van de scores (zie Tests) bevestigt
+dat: met v1.5.4 en A eindigt het blok op de outro van 14:09:59 en wordt het nieuws overgeslagen.
 
 - **A. Nieuwsvenster per profiel.** Een outro telt als "outro 1, nieuws volgt" binnen het
   nieuwsvenster van het profiel: `radio2` :58–:02 (als upstream), `3fm` :58–:04. Instelbaar met
   `news_window_end_minute`: `-1` = die van het profiel (standaard), anders 0–12; begin blijft :58. Gevolg van een ruimer
   venster: valt er een blok zonder nieuws in, dan wacht de app op een tweede blok tot de bestaande
   nieuws-noodrem (5 min na outro 1) hem terugzet.
-- **B. Tweede intro pas na 3 s bevestigen.** Een intro die de toestand naar "tweede blok" zou zetten,
-  wordt eerst voorlopig. Komt er binnen 3 s een outro boven de drempel, dan vervalt de voorlopige intro
-  en wordt die outro beoordeeld zoals elke outro in die toestand (binnen het nieuwsvenster en nog geen
-  outro 1: "outro 1, nieuws volgt"; anders terug naar de radio); anders wordt de intro na 3 s bevestigd en gelden de
-  bestaande regels (geen outro binnen 10 s na een intro) vanaf dat moment. Een intro die van radio naar
-  Spotify schakelt, verandert niet.
+- **Geen B (tweede intro bevestigen).** Overwogen en verworpen (2026-12-20): een intro die als "2e
+  intro" telt pas na 3 s bevestigen, en een outro binnen die 3 s laten gelden. Bij het afspelen zette
+  dat de radio midden in twee goede Radio 2-blokken terug (14:04:22, outro-score 0,86; 13:02:27, 0,51):
+  het einde van een intro scoort een seconde later als outro, zoals het begin van de eindtune als intro
+  scoort, en per seconde zijn die twee niet te onderscheiden. De bestaande regel "geen outro binnen
+  10 s na een intro" blijft.
 - **C. Vaste terugkeer.** Nieuwe sleutel `force_radio_minute`: `-1` = uit (standaard, gedrag
   als upstream), anders een minuut 0–59. Staat de app in de automatische reclamemodus (ook tijdens
   overgeslagen nieuws) op het moment dat de klok (`Europe/Amsterdam`) xx:MM:00 passeert, dan schakelt
@@ -318,8 +317,8 @@ instantie), zonder grens. Nieuwe sleutels:
   (`--force-with-lease`). Commit-sha's in de fork veranderen daarbij; deploys pinnen daarom op
   image-tags van versies, niet op sha's van `main`.
 - Upstream-PR's klein en per onderwerp, in deze volgorde: (1) tijdzone + poort, (2) env-config +
-  gegevensmap + alleen-overschrijvingen, (3) zenderprofielen, (4) nieuwsvenster per profiel +
-  tweede intro bevestigen (4A en 4B), (5) vaste terugkeer (4C), (6) fades, (7) headless (met rust laten,
+  gegevensmap + alleen-overschrijvingen, (3) zenderprofielen, (4) nieuwsvenster per profiel (4A),
+  (5) vaste terugkeer (4C), (6) fades, (7) headless (met rust laten,
   altijd uit starten), (8) detectielog, (9) MQTT, (10) container + healthz. CI blijft
   fork-only tenzij upstream erom vraagt.
 - Commits volgen de stijl van upstream: één Engelse onderwerpregel zonder body en zonder trailers,
@@ -365,14 +364,10 @@ Wat de app biedt voor een deploy op Kubernetes; de manifesten zelf horen bij het
 - Tijdvensters in `Europe/Amsterdam` met een container in UTC (randen :54, :12, :58, :02, 06:00).
 - Toestandslogica, door de per-seconde scores uit het detectielog van 2026-12-20 opnieuw af te spelen
   (fixtures in `tests/`, zonder persoonsgegevens: alleen tijd, scores en modus): het 3FM-blok van 14:00
-  eindigt met A en B op de outro van 14:09:59 en slaat het nieuws over; de andere zeven blokken geven
-  dezelfde omschakelingen als in de proef. Het log heeft één waarde per seconde en de detector rekent
+  eindigt met A op de outro van 14:09:59 en slaat het nieuws over; zes van de andere zeven blokken geven
+  dezelfde omschakelingen als in de proef (±2 s). Radio 2 om 11:00 is een bekende uitzondering
+  (`xfail`): in de seconde van 10:59:12 vallen intro- en outro-piek samen, live schakelde de intro wel. Het log heeft één waarde per seconde en de detector rekent
   per audiobrok: de test toont wat de logica doet, niet wat de detector hoort.
-- Reserve-route: blok begonnen om :00:43 zonder outro 1, na 150 s een intro-score boven de drempel en
-  2 s later een outro → terug naar de radio (zonder B blijft hij op Spotify tot de noodrem).
-- B los: voorlopige intro + outro binnen 3 s buiten het nieuwsvenster → radio; binnen het
-  nieuwsvenster zonder eerdere outro 1 → "outro 1, nieuws volgt"; voorlopige intro zonder outro → na
-  3 s bevestigd.
 - Validatie: `NONSTOP_STATION=radio3`, `NONSTOP_FADE_OUT_SECONDS=30`, `NONSTOP_FORCE_RADIO_MINUTE=75`
   → stop bij starten; dezelfde waarden via REST → geweigerd, config ongewijzigd.
 - C: blok actief bij xx:MM:00 → radio; uit (`-1`) → geen effect; `manual_spotify` → geen effect; blok
@@ -399,5 +394,8 @@ Wat de app biedt voor een deploy op Kubernetes; de manifesten zelf horen bij het
 
 - Bij het wisselen naar Spotify is er een kort stil moment terwijl de Sonos de wachtrij laadt (gehoord
   in de proef). Kortere fades maken het korter; helemaal weg is buiten deze spec.
+- Mist de app in één blok zowel outro 1 als intro 2 (reserve-route na 150 s), dan kan het begin van de
+  eindtune als "2e intro" tellen en de eindtune zelf 10 s blokkeren; de app gaat dan terug bij de
+  noodrem (8 min) of bij `force_radio_minute`. Niet gezien in de proef; zie "Geen B" in 4.
 - De proef gaf vier uur meetgegevens per zender, op één zondag. Het 3FM-nieuwsvenster (:58–:04) rust op
   vier gemeten blokken.
