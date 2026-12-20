@@ -2608,6 +2608,9 @@
         executeAudioSwitch(msg.mode, msg.fade_start_delay_ms || 0, msg.crossfade_ms || 2000, msg.new_track !== false);
       } else if (msg.type === "event") {
         prependEvent(msg.event);
+      } else if (msg.type === "config" && msg.config) {
+        // Sent after every config change (MQTT, another tab); public_web_mode is only in the snapshot.
+        updateConfigUi({ ...msg.config, public_web_mode: state.config.public_web_mode });
       }
     };
 
