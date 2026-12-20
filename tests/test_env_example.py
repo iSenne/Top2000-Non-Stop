@@ -4,7 +4,7 @@ from pathlib import Path
 from app.config import DEFAULT_CONFIG
 
 ENV_EXAMPLE = Path(__file__).resolve().parent.parent / ".env.example"
-EXTRA_KEYS = {"NONSTOP_DATA_DIR", "PORT"}
+EXTRA_KEYS = {"NONSTOP_DATA_DIR", "PORT", "TZ"}
 
 
 def _assignments() -> list[tuple[str, str, str]]:

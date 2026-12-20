@@ -29,6 +29,8 @@ ENV PATH=/opt/venv/bin:$PATH \
     NONSTOP_DATA_DIR=/data
 ENV PUBLIC_WEB_MODE=1
 ENV PORT=8000
+# Event times in the UI and log timestamps follow this; the news logic uses Europe/Amsterdam regardless.
+ENV TZ=Europe/Amsterdam
 EXPOSE 8000
 
 USER 10001:10001
