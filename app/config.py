@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import shutil
 import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 if IS_FROZEN:
@@ -22,8 +28,10 @@ else:
 JINGLES_DIR = BASE_DIR / "jingles"
 INTRO_DIR = JINGLES_DIR / "intro"
 OUTRO_DIR = JINGLES_DIR / "outro"
-LOGS_DIR = BASE_DIR / "logs"
-CONFIG_PATH = BASE_DIR / "config.json"
+# NONSTOP_DATA_DIR moves config.json and logs/ (a container volume); jingles stay under BASE_DIR.
+DATA_DIR = Path(os.environ.get("NONSTOP_DATA_DIR") or BASE_DIR)
+LOGS_DIR = DATA_DIR / "logs"
+CONFIG_PATH = DATA_DIR / "config.json"
 
 AUDIO_EXTENSIONS = {".mp4", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".webm"}
 
@@ -56,17 +64,196 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
-def load_config() -> dict[str, Any]:
-    cfg = dict(DEFAULT_CONFIG)
-    if CONFIG_PATH.exists():
+@dataclass(frozen=True)
+class KeySpec:
+    """Constraints on top of the type that DEFAULT_CONFIG implies."""
+
+    choices: tuple | None = None
+    min: float | None = None
+    max: float | None = None
+
+
+KEY_SPECS: dict[str, KeySpec] = {
+    "output_mode": KeySpec(choices=("browser", "sonos", "chromecast")),
+    "intro_threshold": KeySpec(min=0, max=1),
+    "outro_threshold": KeySpec(min=0, max=1),
+    "volume_radio": KeySpec(min=0, max=1),
+    "volume_spotify": KeySpec(min=0, max=1),
+    "delay_seconds": KeySpec(min=0, max=20),
+    "crossfade_seconds": KeySpec(min=0, max=10),
+    "safety_timeout_minutes": KeySpec(min=0, max=60),
+    "cooldown_seconds": KeySpec(min=0, max=120),
+    "chromecast_port": KeySpec(min=1, max=65535),
+}
+
+ENV_PREFIX = "NONSTOP_"
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
+
+
+class ConfigError(ValueError):
+    """An invalid configuration value; the (Dutch) message names the key."""
+
+
+def _expectation(default: Any, spec: KeySpec | None) -> str:
+    if spec is not None and spec.choices is not None:
+        return "verwacht een van: " + ", ".join(str(c) for c in spec.choices)
+    if isinstance(default, bool):
+        return "verwacht ja/nee (true/false)"
+    if isinstance(default, int | float):
+        kind = "een geheel getal" if isinstance(default, int) else "een getal"
+        if spec is not None and spec.min is not None and spec.max is not None:
+            return f"verwacht {kind} tussen {spec.min:g} en {spec.max:g}"
+        return f"verwacht {kind}"
+    return "verwacht tekst"
+
+
+class ConfigStore:
+    """Effective config = DEFAULT_CONFIG, then NONSTOP_* env, then the overrides in config.json."""
+
+    def __init__(
+        self,
+        path: Path = CONFIG_PATH,
+        environ: Mapping[str, str] | None = None,
+        defaults: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.path = Path(path)
+        self._defaults = dict(DEFAULT_CONFIG if defaults is None else defaults)
+        self._environ = os.environ if environ is None else environ
+        self._base = self._build_base()
+        self._warn_unknown_env()
+        self._warn_masked_env(self._read_overrides())
+
+    # -- public API ---------------------------------------------------------------------------
+
+    def base(self) -> dict[str, Any]:
+        return dict(self._base)
+
+    def effective(self) -> dict[str, Any]:
+        return {**self._base, **self._read_overrides()}
+
+    def validate(self, key: str, value: Any) -> Any:
+        return self._coerce(key, value, label=key)
+
+    def apply(self, updates: dict[str, Any]) -> dict[str, Any]:
+        checked = {key: self.validate(key, val) for key, val in updates.items() if key in self._defaults}
+        overrides = {**self._read_overrides(), **checked}
+        overrides = {k: v for k, v in overrides.items() if v != self._base[k]}
+        self._write(overrides)
+        return {**self._base, **overrides}
+
+    # -- internals ----------------------------------------------------------------------------
+
+    def _env_name(self, key: str) -> str:
+        return ENV_PREFIX + key.upper()
+
+    def _build_base(self) -> dict[str, Any]:
+        base = dict(self._defaults)
+        for key, default in self._defaults.items():
+            name = self._env_name(key)
+            raw = self._environ.get(name, "")
+            if raw == "":
+                continue
+            base[key] = self._coerce(key, self._parse_env(key, default, raw, name), label=name)
+        return base
+
+    def _parse_env(self, key: str, default: Any, raw: str, name: str) -> Any:
         try:
-            with CONFIG_PATH.open("r", encoding="utf-8") as f:
-                saved = json.load(f)
-            if isinstance(saved, dict):
-                cfg.update(saved)
-        except Exception:
-            pass
-    return cfg
+            if isinstance(default, bool):
+                lowered = raw.strip().lower()
+                if lowered in _TRUE:
+                    return True
+                if lowered in _FALSE:
+                    return False
+                raise ValueError(raw)
+            if isinstance(default, int):
+                return int(raw.strip())
+            if isinstance(default, float):
+                return float(raw.strip())
+        except ValueError:
+            raise self._error(key, name, raw, _expectation(default, KEY_SPECS.get(key))) from None
+        return raw
+
+    def _error(self, key: str, label: str, value: Any, expectation: str) -> ConfigError:
+        shown = "" if "password" in key.lower() else f": {value!r}"
+        return ConfigError(f"Ongeldige waarde voor {label}{shown} ({expectation})")
+
+    def _coerce(self, key: str, value: Any, label: str) -> Any:
+        default = self._defaults[key]
+        spec = KEY_SPECS.get(key)
+        expectation = _expectation(default, spec)
+        ok = False
+        if isinstance(default, bool):
+            ok = isinstance(value, bool)
+        elif isinstance(default, int):
+            ok = isinstance(value, int) and not isinstance(value, bool)
+        elif isinstance(default, float):
+            ok = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+            value = float(value) if ok else value
+        else:
+            ok = isinstance(value, str)
+        if ok and spec is not None:
+            if spec.choices is not None and value not in spec.choices:
+                ok = False
+            if spec.min is not None and value < spec.min:
+                ok = False
+            if spec.max is not None and value > spec.max:
+                ok = False
+        if not ok:
+            raise self._error(key, label, value, expectation)
+        return value
+
+    def _warn_unknown_env(self) -> None:
+        known = {self._env_name(key) for key in self._defaults} | {ENV_PREFIX + "DATA_DIR"}
+        for name in self._environ:
+            if name.startswith(ENV_PREFIX) and name not in known:
+                logger.warning("Onbekende omgevingsvariabele %s wordt genegeerd", name)
+
+    def _warn_masked_env(self, overrides: dict[str, Any]) -> None:
+        for key, value in overrides.items():
+            name = self._env_name(key)
+            if self._environ.get(name, "") == "" or value == self._base[key]:
+                continue
+            logger.warning(
+                "Instelling %s uit config.json (via de webinterface) overschrijft omgevingsvariabele %s",
+                key,
+                name,
+            )
+
+    def _read_overrides(self) -> dict[str, Any]:
+        """Valid, known keys of config.json; an old full upstream file reads as overrides too."""
+        try:
+            saved = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            logger.warning("config.json kon niet worden gelezen en wordt genegeerd")
+            return {}
+        if not isinstance(saved, dict):
+            return {}
+        overrides: dict[str, Any] = {}
+        for key, value in saved.items():
+            if key not in self._defaults:
+                continue
+            try:
+                overrides[key] = self.validate(key, value)
+            except ConfigError as exc:
+                logger.warning("config.json: %s; waarde genegeerd", exc)
+        return overrides
+
+    def _write(self, overrides: dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        with tmp.open("w", encoding="utf-8") as f:
+            json.dump(overrides, f, indent=2, ensure_ascii=False)
+        tmp.replace(self.path)
+
+
+STORE = ConfigStore(CONFIG_PATH, os.environ)
+
+
+def load_config() -> dict[str, Any]:
+    return STORE.effective()
 
 
 def ensure_bundled_jingles() -> None:
@@ -87,14 +274,7 @@ def ensure_bundled_jingles() -> None:
 
 
 def save_config(updates: dict[str, Any]) -> dict[str, Any]:
-    cfg = load_config()
-    for key, val in updates.items():
-        if key in DEFAULT_CONFIG:
-            cfg[key] = val
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with CONFIG_PATH.open("w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
-    return cfg
+    return STORE.apply(updates)
 
 
 def find_ffmpeg() -> str:
