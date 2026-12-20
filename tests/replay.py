@@ -25,12 +25,16 @@ def station_of(fixture: Path) -> str:
 
 
 def replay_config(fixture: Path) -> dict[str, Any]:
+    return station_config(station_of(fixture))
+
+
+def station_config(station: str) -> dict[str, Any]:
     """The thresholds the proef ran with on 2026-12-20."""
     return {
         "intro_threshold": 0.45,
         "outro_threshold": 0.48,
         "skip_news_and_traffic": True,
-        "station": station_of(fixture),
+        "station": station,
         "output_mode": "browser",
     }
 
@@ -52,13 +56,17 @@ def to_result(line: dict[str, Any]) -> dict[str, Any]:
 
 
 def replay(manager, fixture: Path) -> list[dict[str, Any]]:
-    """Feed each fixture line as one detection result, then run the timers at that moment.
+    """Feed each fixture line as one detection result, then run the timers at that moment."""
+    lines = load_lines(fixture)
+    return feed(manager, lines, origin=datetime.fromisoformat(lines[0]["ts"]))
+
+
+def feed(manager, lines: list[dict[str, Any]], origin: datetime) -> list[dict[str, Any]]:
+    """Run log-shaped lines through the manager, with `t` in seconds since `origin`.
 
     Returns the intro/outro/safety events with the local time of the line that caused them and the
     mode and news stage right after each event.
     """
-    lines = load_lines(fixture)
-    start = datetime.fromisoformat(lines[0]["ts"])
     events: list[dict[str, Any]] = []
     clock: dict[str, datetime] = {}
     original_add_event = manager._add_event
@@ -82,7 +90,7 @@ def replay(manager, fixture: Path) -> list[dict[str, Any]]:
         for line in lines:
             dt = datetime.fromisoformat(line["ts"])
             clock["dt"] = dt
-            t = (dt - start).total_seconds()
+            t = (dt - origin).total_seconds()
             manager._on_detection_result(to_result(line), now_override=t, dt_override=dt)
             manager.check_timers(t, dt)
     finally:

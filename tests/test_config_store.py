@@ -41,6 +41,7 @@ def test_precedence_default_env_override(tmp_path):
         ("NONSTOP_SKIP_NEWS_AND_TRAFFIC", "YES", True),
         ("NONSTOP_CHROMECAST_PORT", "9000", 9000),
         ("NONSTOP_DELAY_SECONDS", "", 4.0),
+        ("NONSTOP_NEWS_WINDOW_END_MINUTE", "0", 0),
     ],
 )
 def test_env_coercion(tmp_path, key, raw, expected):
@@ -58,6 +59,8 @@ def test_env_coercion(tmp_path, key, raw, expected):
         ("NONSTOP_INTRO_THRESHOLD", "1.5"),
         ("NONSTOP_SKIP_NEWS_AND_TRAFFIC", "maybe"),
         ("NONSTOP_CHROMECAST_PORT", "80.5"),
+        ("NONSTOP_NEWS_WINDOW_END_MINUTE", "-2"),
+        ("NONSTOP_NEWS_WINDOW_END_MINUTE", "13"),
     ],
 )
 def test_invalid_env_raises_naming_the_variable(tmp_path, key, raw):

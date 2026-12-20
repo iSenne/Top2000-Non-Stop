@@ -47,6 +47,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "safety_timeout_minutes": 8.0,
     "cooldown_seconds": 12.0,
     "skip_news_and_traffic": True,
+    "news_window_end_minute": -1,  # last minute of the :58 news window; -1 follows the station
     "new_track_each_break": False,
     "spotify_client_id": "",
     "spotify_playlist_uri": "spotify:playlist:3nHt0eHClQi5TXfNTMonAu",
@@ -87,6 +88,7 @@ KEY_SPECS: dict[str, KeySpec] = {
     "crossfade_seconds": KeySpec(min=0, max=10),
     "safety_timeout_minutes": KeySpec(min=0, max=60),
     "cooldown_seconds": KeySpec(min=0, max=120),
+    "news_window_end_minute": KeySpec(min=-1, max=12),
     "chromecast_port": KeySpec(min=1, max=65535),
 }
 
