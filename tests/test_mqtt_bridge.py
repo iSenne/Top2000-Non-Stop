@@ -11,7 +11,7 @@ import pytest
 from aiomqtt import Message, MqttError
 
 from app import config, mqtt_bridge
-from app.config import ConfigError, ConfigStore
+from app.config import APP_VERSION, ConfigError, ConfigStore
 from app.mqtt_bridge import MqttBridge
 from app.stream_manager import RadioStreamManager
 
@@ -194,7 +194,14 @@ def test_discovery_covers_the_spec_table_with_retained_configs_and_a_will(manage
     unique_ids = [c["unique_id"] for c in configs.values()]
     assert len(set(unique_ids)) == len(SPEC_ENTITIES)
     assert all(u.startswith("inst1_") for u in unique_ids)
-    assert all(c["device"] == {"identifiers": ["inst1"], "name": "Top 2000 Non-Stop"} for c in configs.values())
+    device = {
+        "identifiers": ["inst1"],
+        "name": "Top 2000 Non-Stop",
+        "manufacturer": "Top2000-Non-Stop",
+        "model": "Headless",
+        "sw_version": APP_VERSION,
+    }
+    assert all(c["device"] == device for c in configs.values())
     assert all(c["availability_topic"] == f"{BASE}/availability" for c in configs.values())
     assert all(retain for t, _, retain in broker.publishes if t.endswith("/config"))
     will = broker.client_kwargs[0]["will"]
