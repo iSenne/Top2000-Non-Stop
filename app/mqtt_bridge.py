@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from . import config as config_module
-from .config import KEY_SPECS, SECRET_MASK, ConfigError
+from .config import APP_VERSION, KEY_SPECS, SECRET_MASK, ConfigError
 from .stations import PROFILES, profile_for
 
 if TYPE_CHECKING:
@@ -254,7 +254,13 @@ class MqttBridge:
         payload: dict[str, Any] = {
             "name": entity.name,
             "unique_id": f"{self._instance}_{entity.key}",
-            "device": {"identifiers": [self._instance], "name": DEVICE_NAME},
+            "device": {
+                "identifiers": [self._instance],
+                "name": DEVICE_NAME,
+                "manufacturer": "Top2000-Non-Stop",
+                "model": "Headless",
+                "sw_version": APP_VERSION,
+            },
             "availability_topic": self._availability,
         }
         if entity.component != "button":
